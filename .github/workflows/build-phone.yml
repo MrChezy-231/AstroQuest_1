@@ -1,0 +1,161 @@
+name: Build phone app
+on: workflow_dispatch
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write app source
+        run: |
+          mkdir -p app/src app/classes app/dex
+          cat > app/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.mrchezy.astrophone">
+            <application android:label="Astro Phone Test" android:hasCode="true">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:screenOrientation="landscape"
+                  android:configChanges="orientation|screenSize|keyboardHidden"
+                  android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/MainActivity.java <<'EOF'
+          package com.mrchezy.astrophone;
+
+          import android.app.Activity;
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.hardware.Sensor;
+          import android.hardware.SensorEvent;
+          import android.hardware.SensorEventListener;
+          import android.hardware.SensorManager;
+          import android.os.Bundle;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+
+          public class MainActivity extends Activity implements SensorEventListener {
+              private SensorManager sensors;
+              private Pad pad;
+
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  sensors = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+                  pad = new Pad(this);
+                  setContentView(pad);
+              }
+
+              @Override protected void onResume() {
+                  super.onResume();
+                  Sensor s = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+                  if (s != null) sensors.registerListener(this, s, SensorManager.SENSOR_DELAY_GAME);
+              }
+
+              @Override protected void onPause() {
+                  super.onPause();
+                  sensors.unregisterListener(this);
+              }
+
+              @Override public void onSensorChanged(SensorEvent e) {
+                  float[] m = new float[9];
+                  SensorManager.getRotationMatrixFromVector(m, e.values);
+                  // Direction the back of the phone looks at.
+                  pad.yaw = (float) Math.toDegrees(Math.atan2(-m[2], -m[5]));
+                  pad.pitch = (float) Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, -m[8]))));
+                  pad.invalidate();
+              }
+
+              @Override public void onAccuracyChanged(Sensor s, int accuracy) {}
+
+              static class Pad extends View {
+                  float yaw, pitch, stickX, stickY;
+                  private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  private final String[] names = {"X", "O", "[]", "/\\", "R2", "OPT"};
+                  private final float[][] spots = {{.86f, .84f}, {.93f, .70f}, {.79f, .70f},
+                          {.86f, .56f}, {.90f, .20f}, {.55f, .10f}};
+                  private final boolean[] down = new boolean[6];
+                  private int stickId = -1;
+
+                  Pad(Context c) { super(c); }
+
+                  @Override public boolean onTouchEvent(MotionEvent e) {
+                      int action = e.getActionMasked();
+                      int index = e.getActionIndex();
+                      float w = getWidth(), h = getHeight(), radius = h * .08f;
+                      if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN)
+                              && e.getX(index) < w * .4f && stickId < 0) {
+                          stickId = e.getPointerId(index);
+                      }
+                      boolean ending = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL;
+                      int lifted = action == MotionEvent.ACTION_POINTER_UP || ending ? index : -1;
+                      java.util.Arrays.fill(down, false);
+                      stickX = 0;
+                      stickY = 0;
+                      for (int i = 0; i < e.getPointerCount(); i++) {
+                          if (i == lifted) continue;
+                          float x = e.getX(i), y = e.getY(i);
+                          if (e.getPointerId(i) == stickId) {
+                              stickX = Math.max(-1, Math.min(1, (x - w * .16f) / (h * .18f)));
+                              stickY = Math.max(-1, Math.min(1, (y - h * .72f) / (h * .18f)));
+                              continue;
+                          }
+                          for (int b = 0; b < 6; b++) {
+                              if (Math.hypot(x - w * spots[b][0], y - h * spots[b][1]) < radius * 1.2f) down[b] = true;
+                          }
+                      }
+                      if (ending || (lifted >= 0 && e.getPointerId(lifted) == stickId)) stickId = -1;
+                      invalidate();
+                      return true;
+                  }
+
+                  @Override protected void onDraw(Canvas c) {
+                      float w = getWidth(), h = getHeight(), radius = h * .08f;
+                      c.drawColor(Color.BLACK);
+                      paint.setStrokeWidth(4);
+                      paint.setColor(0xB0FFFFFF);
+                      c.drawLine(w / 2 - 25, h / 2, w / 2 + 25, h / 2, paint);
+                      c.drawLine(w / 2, h / 2 - 25, w / 2, h / 2 + 25, paint);
+                      paint.setTextAlign(Paint.Align.CENTER);
+                      paint.setTextSize(radius * .7f);
+                      for (int b = 0; b < 6; b++) {
+                          paint.setColor(down[b] ? 0xFF33AAFF : 0x50FFFFFF);
+                          c.drawCircle(w * spots[b][0], h * spots[b][1], radius, paint);
+                          paint.setColor(Color.WHITE);
+                          c.drawText(names[b], w * spots[b][0], h * spots[b][1] + radius * .25f, paint);
+                      }
+                      paint.setColor(0x40FFFFFF);
+                      c.drawCircle(w * .16f, h * .72f, h * .18f, paint);
+                      paint.setColor(0xC0FFFFFF);
+                      c.drawCircle(w * .16f + stickX * h * .14f, h * .72f + stickY * h * .14f, radius, paint);
+                      paint.setTextSize(h * .045f);
+                      c.drawText("yaw " + Math.round(yaw) + "   pitch " + Math.round(pitch), w / 2, h * .85f, paint);
+                  }
+              }
+          }
+          EOF
+      - name: Build APK
+        run: |
+          cd app
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          JAR=$(ls $ANDROID_HOME/platforms/*/android.jar | sort -V | tail -1)
+          javac -source 11 -target 11 -classpath $JAR -d classes src/MainActivity.java
+          $BT/d8 --lib $JAR --min-api 30 --output dex $(find classes -name '*.class')
+          $BT/aapt2 link -o base.apk -I $JAR --manifest AndroidManifest.xml --min-sdk-version 30 --target-sdk-version 34
+          (cd dex && zip ../base.apk classes.dex)
+          $BT/zipalign -f 4 base.apk aligned.apk
+          keytool -genkeypair -keystore key.jks -storepass android -keypass android -alias k -keyalg RSA -validity 10000 -dname CN=test
+          $BT/apksigner sign --ks key.jks --ks-pass pass:android --out astro-phone-test.apk aligned.apk
+
+      - name: Save APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: astro-phone-test
+          path: app/astro-phone-test.apk
