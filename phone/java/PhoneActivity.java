@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package com.astrobotquest.vrhost;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+
+public class PhoneActivity extends Activity implements SensorEventListener {
+    static {
+        System.loadLibrary("astrophone");
+    }
+
+    private native void nativeSurface(Surface surface);
+    private native boolean nativeStartCore(String loader, String runtime, String storage,
+            String game, String log, String[] env);
+    private native void nativeHead(float[] quat);
+    private native void nativeInput(int buttons, float x, float y, boolean lean, boolean recenter,
+            float aimYaw, float aimPitch, boolean touch, float touchX, float touchY);
+    private native int nativeRumble();
+    private native float[] nativeView();
+    private native String nativeMessage();
+    private native void nativePause(boolean paused);
+    private native void nativeStop();
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private SurfaceView screen;
+    private Overlay overlay;
+    private SensorManager sensors;
+    private Vibrator vibrator;
+    private volatile String status = "";
+    private boolean started;
+    private boolean resumed;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        sensors = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+        screen = new SurfaceView(this);
+        screen.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder holder) {}
+            @Override public void surfaceChanged(SurfaceHolder holder, int f, int w, int h) {
+                nativeSurface(holder.getSurface());
+            }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                nativeSurface(null);
+            }
+        });
+        overlay = new Overlay(this);
+        root.addView(screen, new FrameLayout.LayoutParams(1, 1, Gravity.CENTER));
+        root.addView(overlay);
+        setContentView(root);
+        handler.post(this::tick);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        Sensor sensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+        if (sensor != null) sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        nativePause(false);
+        if (!Environment.isExternalStorageManager()) {
+            status = "Allow access to all files, then come back";
+            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        } else if (!started) {
+            started = true;
+            new Thread(this::setUpAndStart).start();
+        }
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        resumed = false;
+        sensors.unregisterListener(this);
+        nativePause(true);
+    }
+
+    @Override protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        nativeStop();
+        super.onDestroy();
+    }
+
+    private void setUpAndStart() {
+        try {
+            File base = new File(Environment.getExternalStorageDirectory(), "AstroMobile");
+            File eboot = new File(base, "games/CUSA12392/eboot.bin");
+            File data = new File(base, "data");
+            File cache = new File(base, "cache");
+            new File(base, "games").mkdirs();
+            new File(data, "shadPS4/sys_modules").mkdirs();
+            new File(cache, "mesa").mkdirs();
+            if (!eboot.isFile()) {
+                status = "Put the game folder into AstroMobile/games/CUSA12392, then restart";
+                return;
+            }
+            status = "Installing the emulator...";
+            File runtime = new File(getFilesDir(), "runtime");
+            RuntimeInstaller.install(this, runtime);
+            File config = new File(data, "shadPS4/config.json");
+            if (!config.exists()) {
+                Files.write(config.toPath(), "{\"Vulkan\":{\"pipeline_cache_enabled\":true}}"
+                        .getBytes(StandardCharsets.UTF_8));
+            }
+            List<String> env = new ArrayList<>();
+            env.add("XDG_DATA_HOME=" + data);
+            env.add("XDG_CACHE_HOME=" + cache);
+            env.add("MESA_SHADER_CACHE_DIR=" + new File(cache, "mesa"));
+            env.add("SHADPS4_VR_REFRESH_RATE=60");
+            env.add("SHADPS4_VR_STEADY_FPS=30");
+            env.add("SHADPS4_FRAME_STATS=1");
+            status = "Starting the game...";
+            File storage = new File(getFilesDir(), "core");
+            storage.mkdirs();
+            nativeStartCore(getApplicationInfo().nativeLibraryDir + "/libastro_ld.so",
+                    runtime.getAbsolutePath(), storage.getAbsolutePath(), eboot.getAbsolutePath(),
+                    new File(base, "core.log").getAbsolutePath(), env.toArray(new String[0]));
+        } catch (IOException e) {
+            status = "Setup failed: " + e.getMessage();
+        }
+    }
+
+    /** Twenty times a second: picture shape, vibration, errors. */
+    private void tick() {
+        float[] view = nativeView();
+        View root = (View) screen.getParent();
+        if (root.getHeight() > 0) {
+            int height = root.getHeight();
+            int width = Math.min(root.getWidth(), Math.round(height * view[2]));
+            FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) screen.getLayoutParams();
+            if (Math.abs(p.width - width) > 2 || Math.abs(p.height - height) > 2) {
+                p.width = width;
+                p.height = height;
+                screen.setLayoutParams(p);
+            }
+            overlay.crossX = (root.getWidth() - width) / 2f + width * view[0];
+            overlay.crossY = height * view[1];
+        }
+        int rumble = nativeRumble();
+        if (resumed && rumble > 0) {
+            vibrator.vibrate(VibrationEffect.createOneShot(80, Math.min(255, rumble)));
+        }
+        String message = nativeMessage();
+        if (view[3] > 0) status = "";
+        overlay.status = message.isEmpty() ? status : message + " (see AstroMobile/core.log)";
+        overlay.invalidate();
+        handler.postDelayed(this::tick, 50);
+    }
+
+    @Override public void onSensorChanged(SensorEvent event) {
+        float[] m = new float[9];
+        SensorManager.getRotationMatrixFromVector(m, event.values);
+        // Head axes (right, up, towards the player) are the screen's axes, which in landscape
+        // are the device's turned by a quarter.
+        int turned = getWindowManager().getDefaultDisplay().getRotation();
+        float sign = turned == Surface.ROTATION_270 ? 1 : -1;
+        float[] right = {sign * m[1], sign * m[4], sign * m[7]};
+        float[] up = {-sign * m[0], -sign * m[3], -sign * m[6]};
+        float[] back = {m[2], m[5], m[8]};
+        // The world: Android has z upwards, the game y.
+        float[][] r = {
+            {right[0], up[0], back[0]},
+            {right[2], up[2], back[2]},
+            {-right[1], -up[1], -back[1]},
+        };
+        nativeHead(quaternion(r));
+    }
+
+    private static float[] quaternion(float[][] r) {
+        float w = (float) Math.sqrt(Math.max(0, 1 + r[0][0] + r[1][1] + r[2][2])) / 2;
+        float x = (float) Math.sqrt(Math.max(0, 1 + r[0][0] - r[1][1] - r[2][2])) / 2;
+        float y = (float) Math.sqrt(Math.max(0, 1 - r[0][0] + r[1][1] - r[2][2])) / 2;
+        float z = (float) Math.sqrt(Math.max(0, 1 - r[0][0] - r[1][1] + r[2][2])) / 2;
+        x = Math.copySign(x, r[2][1] - r[1][2]);
+        y = Math.copySign(y, r[0][2] - r[2][0]);
+        z = Math.copySign(z, r[1][0] - r[0][1]);
+        return new float[] {x, y, z, w};
+    }
+
+    @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
+    /** The buttons, the stick and the crosshair. */
+    private final class Overlay extends View {
+        float crossX, crossY;
+        String status = "";
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        // cross, circle, options, lean, touchpad; places as parts of width and height.
+        private final float[][] spots = {
+            {.90f, .80f}, {.93f, .55f}, {.93f, .12f}, {.07f, .12f}, {.80f, .12f}};
+        private final String[] names = {"X", "O", "OPT", "LEAN", "TOUCH"};
+        private final Bitmap[] icons = new Bitmap[5];
+        private final boolean[] down = new boolean[5];
+        private float stickX, stickY, aimYaw, aimPitch, lastX, lastY, touchX, touchY;
+        private int stickId = -1, aimId = -1, touchId = -1;
+
+        Overlay(Context context) {
+            super(context);
+            String[] files = {"btn_cross", "btn_circle", "btn_opt", "btn_lean"};
+            for (int i = 0; i < files.length; i++) {
+                try (InputStream in = context.getAssets().open(files[i] + ".png")) {
+                    icons[i] = BitmapFactory.decodeStream(in);
+                } catch (IOException ignored) {
+                    // A button without a picture is drawn with its name.
+                }
+            }
+        }
+
+        private float radius(int button) {
+            return getHeight() * (button < 2 ? .11f : .08f);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            int action = e.getActionMasked();
+            int index = e.getActionIndex();
+            float w = getWidth(), h = getHeight();
+            boolean press = action == MotionEvent.ACTION_DOWN
+                    || action == MotionEvent.ACTION_POINTER_DOWN;
+            boolean release = action == MotionEvent.ACTION_UP
+                    || action == MotionEvent.ACTION_POINTER_UP;
+            boolean recenter = false;
+            int id = e.getPointerId(index);
+            if (press) {
+                float x = e.getX(index), y = e.getY(index);
+                int hit = -1;
+                for (int b = 0; b < 5; b++) {
+                    if (Math.hypot(x - w * spots[b][0], y - h * spots[b][1]) < radius(b) * 1.2f) {
+                        hit = b;
+                    }
+                }
+                if (hit == 2) recenter = true;
+                if (recenter) aimYaw = aimPitch = 0;
+                if (hit == 4) touchId = id;
+                if (hit < 0 && x < w * .4f) stickId = id;
+                else if (hit < 0) {
+                    aimId = id;
+                    lastX = x;
+                    lastY = y;
+                }
+            }
+            java.util.Arrays.fill(down, false);
+            stickX = stickY = 0;
+            for (int i = 0; i < e.getPointerCount(); i++) {
+                if (action == MotionEvent.ACTION_CANCEL || (release && i == index)) continue;
+                int pointer = e.getPointerId(i);
+                float x = e.getX(i), y = e.getY(i);
+                if (pointer == stickId) {
+                    stickX = clamp((x - w * .14f) / (h * .18f));
+                    stickY = clamp((y - h * .70f) / (h * .18f));
+                } else if (pointer == aimId) {
+                    // A finger on the free right side turns the controller a little.
+                    aimYaw = limit(aimYaw - (x - lastX) / h * .6f);
+                    aimPitch = limit(aimPitch - (y - lastY) / h * .6f);
+                    lastX = x;
+                    lastY = y;
+                } else if (pointer == touchId) {
+                    // Dragging from the button is a swipe over the touchpad.
+                    down[4] = true;
+                    touchX = .5f + (x - w * spots[4][0]) / (h * .5f);
+                    touchY = .5f + (y - h * spots[4][1]) / (h * .5f);
+                } else {
+                    for (int b = 0; b < 4; b++) {
+                        if (Math.hypot(x - w * spots[b][0], y - h * spots[b][1])
+                                < radius(b) * 1.2f) {
+                            down[b] = true;
+                        }
+                    }
+                }
+            }
+            if (release || action == MotionEvent.ACTION_CANCEL) {
+                if (id == stickId) stickId = -1;
+                if (id == aimId) aimId = -1;
+                if (id == touchId) touchId = -1;
+            }
+            int buttons = (down[0] ? 0x4000 : 0) | (down[1] ? 0x2000 : 0)
+                    | (down[2] ? 0x8 : 0) | (down[4] ? 0x100000 : 0);
+            nativeInput(buttons, stickX, stickY, down[3], recenter, aimYaw, aimPitch,
+                    down[4], touchX, touchY);
+            invalidate();
+            return true;
+        }
+
+        private float clamp(float value) {
+            return Math.max(-1, Math.min(1, value));
+        }
+
+        private float limit(float value) {
+            return Math.max(-.35f, Math.min(.35f, value));
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float w = getWidth(), h = getHeight();
+            paint.setStrokeWidth(3);
+            paint.setColor(0x99FFFFFF);
+            canvas.drawLine(crossX - 18, crossY, crossX + 18, crossY, paint);
+            canvas.drawLine(crossX, crossY - 18, crossX, crossY + 18, paint);
+            paint.setTextAlign(Paint.Align.CENTER);
+            for (int b = 0; b < 5; b++) {
+                float x = w * spots[b][0], y = h * spots[b][1], r = radius(b);
+                paint.setColor(down[b] ? 0xFFFFFFFF : 0x99FFFFFF);
+                if (icons[b] != null) {
+                    canvas.drawBitmap(icons[b], null, new RectF(x - r, y - r, x + r, y + r), paint);
+                } else {
+                    paint.setColor(down[b] ? 0xCC33AAFF : 0x66FFFFFF);
+                    canvas.drawCircle(x, y, r, paint);
+                    paint.setColor(Color.WHITE);
+                    paint.setTextSize(r * .45f);
+                    canvas.drawText(names[b], x, y + r * .16f, paint);
+                }
+            }
+            paint.setColor(0x33FFFFFF);
+            canvas.drawCircle(w * .14f, h * .70f, h * .18f, paint);
+            paint.setColor(0x99FFFFFF);
+            canvas.drawCircle(w * .14f + stickX * h * .13f, h * .70f + stickY * h * .13f,
+                    h * .08f, paint);
+            paint.setColor(Color.WHITE);
+            paint.setTextSize(h * .035f);
+            canvas.drawText(status, w / 2, h * .96f, paint);
+        }
+    }
+}

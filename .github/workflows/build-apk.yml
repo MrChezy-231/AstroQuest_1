@@ -1,0 +1,58 @@
+name: Build phone APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [phone-port]
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    timeout-minutes: 180
+    steps:
+      - run: apt-get update && apt-get install -y git ca-certificates zstd
+      - uses: actions/checkout@v4
+      - name: Look for an already built core
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: shadps4-arm64-main/runtime/build/shadps4-arm64-stage
+          key: core-${{ hashFiles('shadps4-arm64-main/src/**', 'shadps4-arm64-main/CMakeLists.txt', 'shadps4-arm64-main/runtime/scripts/**') }}
+      - name: Build emulator core
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --recursive --depth 1
+          bash shadps4-arm64-main/runtime/scripts/install-debian-runtime-deps.sh
+          bash shadps4-arm64-main/runtime/scripts/build-shadps4-arm64.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core
+          path: shadps4-arm64-main/runtime/build/shadps4-arm64-stage
+
+  apk:
+    needs: core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: core
+          path: core
+      - name: Keep the same signing key between builds
+        uses: actions/cache@v4
+        with:
+          path: phone-key.jks
+          key: phone-signing-key
+      - name: Get tools and the Linux runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          curl -fL -o bachata.apk https://github.com/JICA98/Bachata-S4/releases/download/v0.2.4/bachatas4-0.2.4-release.apk
+          echo "4077b0d0b80e354c71eff1ce2c003f122449ac266eb27a6ac26744d3f9809a08  bachata.apk" | sha256sum -c
+      - name: Build APK
+        run: bash phone/build.sh core/bin/shadps4-arm64 bachata.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: astro-phone
+          path: build/phone/astro-phone.apk
