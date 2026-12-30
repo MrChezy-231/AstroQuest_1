@@ -301,7 +301,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
         }
 
         private float radius(int button) {
-            return getHeight() * (button == 0 ? .095f : .08f);
+            return getHeight() * (button == 0 ? .12f : .08f);
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
