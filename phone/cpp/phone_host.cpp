@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -59,6 +60,13 @@ struct App {
     std::thread render;
     std::atomic<bool> quit{};
     ANativeWindow* window{};
+    // Set by the activity, taken over by the render thread.
+    ANativeWindow* next_window{};
+    bool window_changed{};
+    std::condition_variable window_taken;
+    std::atomic<uint32_t> frame_count{};
+    /// 1 once the picture shown had anything but black in it.
+    std::atomic<bool> visible{};
     // Tangents of the shown eye: temple, nose, up, down.
     float fov[4]{};
 };
@@ -70,7 +78,7 @@ void Render() {
     gl.display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     eglInitialize(gl.display, nullptr, nullptr);
     const EGLint config_attributes[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
-                                        EGL_SURFACE_TYPE,    EGL_WINDOW_BIT,
+                                        EGL_SURFACE_TYPE,    EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
                                         EGL_RED_SIZE,        8,
                                         EGL_GREEN_SIZE,      8,
                                         EGL_BLUE_SIZE,       8,
@@ -80,11 +88,15 @@ void Render() {
     EGLint count = 0;
     eglChooseConfig(gl.display, config_attributes, &gl.config, 1, &count);
     gl.context = eglCreateContext(gl.display, gl.config, EGL_NO_CONTEXT, context_attributes);
-    gl.surface = eglCreateWindowSurface(gl.display, gl.config, g_app.window, nullptr);
-    if (count < 1 || !eglMakeCurrent(gl.display, gl.surface, gl.surface, gl.context)) {
-        LOGE("no OpenGL window: 0x%x", eglGetError());
+    // The frame buffers live as long as this thread: the emulator takes them only once. The
+    // window comes and goes underneath them; without one, a tiny off-screen surface stands in.
+    const EGLint small[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+    const EGLSurface offscreen = eglCreatePbufferSurface(gl.display, gl.config, small);
+    if (count < 1 || !eglMakeCurrent(gl.display, offscreen, offscreen, gl.context)) {
+        LOGE("no OpenGL context: 0x%x", eglGetError());
         return;
     }
+    gl.surface = EGL_NO_SURFACE;
 
     FrameBuffers frames;
     FrameBlitter blitter;
@@ -105,6 +117,37 @@ void Render() {
     while (!g_app.quit) {
         next += std::chrono::microseconds(16667);
         std::this_thread::sleep_until(next);
+
+        {
+            std::scoped_lock lock{g_app.mutex};
+            if (g_app.window_changed) {
+                eglMakeCurrent(gl.display, offscreen, offscreen, gl.context);
+                if (gl.surface != EGL_NO_SURFACE) {
+                    if (gl.surface != EGL_NO_SURFACE) {
+        eglDestroySurface(gl.display, gl.surface);
+    }
+    eglDestroySurface(gl.display, offscreen);
+                    gl.surface = EGL_NO_SURFACE;
+                }
+                if (g_app.window != nullptr) {
+                    ANativeWindow_release(g_app.window);
+                }
+                g_app.window = g_app.next_window;
+                g_app.next_window = nullptr;
+                g_app.window_changed = false;
+                if (g_app.window != nullptr) {
+                    gl.surface =
+                        eglCreateWindowSurface(gl.display, gl.config, g_app.window, nullptr);
+                    if (gl.surface == EGL_NO_SURFACE ||
+                        !eglMakeCurrent(gl.display, gl.surface, gl.surface, gl.context)) {
+                        LOGE("no OpenGL window: 0x%x", eglGetError());
+                        gl.surface = EGL_NO_SURFACE;
+                        eglMakeCurrent(gl.display, offscreen, offscreen, gl.context);
+                    }
+                }
+                g_app.window_taken.notify_all();
+            }
+        }
 
         Input input;
         {
@@ -170,17 +213,31 @@ void Render() {
                 swap = frame->swap_red_blue != 0;
                 std::scoped_lock lock{g_app.mutex};
                 std::copy(frame->fov, frame->fov + 4, g_app.fov);
+                g_app.frame_count = shown + 1;
                 if (shown++ == 0) {
                     LOGI("first frame from the game");
                 }
             }
         }
-        if (last_buffer >= 0) {
+        if (last_buffer >= 0 && gl.surface != EGL_NO_SURFACE) {
             EGLint width = 0, height = 0;
             eglQuerySurface(gl.display, gl.surface, EGL_WIDTH, &width);
             eglQuerySurface(gl.display, gl.surface, EGL_HEIGHT, &height);
             // Twice as wide as the window: the right eye falls outside of it.
             blitter.Draw(frames.Texture(last_buffer), width * 2, height, swap, false);
+            if (shown % 30 == 0 && !g_app.visible) {
+                // For finding faults: is there anything but black in the picture?
+                uint8_t row[64 * 4]{};
+                for (int line = 1; line < 8; ++line) {
+                    glReadPixels(width / 2 - 32, height * line / 8, 64, 1, GL_RGBA,
+                                 GL_UNSIGNED_BYTE, row);
+                    for (int i = 0; i < 64 * 4; ++i) {
+                        if (i % 4 != 3 && row[i] > 16) {
+                            g_app.visible = true;
+                        }
+                    }
+                }
+            }
             eglSwapBuffers(gl.display, gl.surface);
         }
     }
@@ -199,15 +256,19 @@ std::string ToString(JNIEnv* env, jstring text) {
     return result;
 }
 
-void StopRender() {
-    g_app.quit = true;
-    if (g_app.render.joinable()) {
-        g_app.render.join();
+/// Hands the render thread another window (or none), and waits until it has let go of the old.
+void SetWindow(ANativeWindow* window) {
+    if (!g_app.render.joinable()) {
+        g_app.render = std::thread{Render};
     }
-    if (g_app.window != nullptr) {
-        ANativeWindow_release(g_app.window);
-        g_app.window = nullptr;
+    std::unique_lock lock{g_app.mutex};
+    if (g_app.next_window != nullptr) {
+        ANativeWindow_release(g_app.next_window);
     }
+    g_app.next_window = window;
+    g_app.window_changed = true;
+    g_app.window_taken.wait_for(lock, std::chrono::seconds(2),
+                                [] { return !g_app.window_changed; });
 }
 
 } // namespace
@@ -216,12 +277,17 @@ void StopRender() {
     Java_com_astrobotquest_vrhost_PhoneActivity_##name
 
 JNI(void, nativeSurface)(JNIEnv* env, jobject, jobject surface) {
-    StopRender();
-    if (surface != nullptr) {
-        g_app.window = ANativeWindow_fromSurface(env, surface);
-        g_app.quit = false;
-        g_app.render = std::thread{Render};
-    }
+    SetWindow(surface != nullptr ? ANativeWindow_fromSurface(env, surface) : nullptr);
+}
+
+JNI(void, nativeLogFile)(JNIEnv* env, jobject, jstring path) {
+    SetLogFile(ToString(env, path).c_str());
+}
+
+/// Frames received from the game, negated while none of them had anything to see.
+JNI(jint, nativeFrames)(JNIEnv*, jobject) {
+    const int count = static_cast<int>(g_app.frame_count.load());
+    return g_app.visible ? count : -count;
 }
 
 JNI(jboolean, nativeStartCore)(JNIEnv* env, jobject, jstring loader, jstring runtime,
@@ -309,6 +375,9 @@ JNI(void, nativePause)(JNIEnv*, jobject, jboolean paused) {
 }
 
 JNI(void, nativeStop)(JNIEnv*, jobject) {
-    StopRender();
+    g_app.quit = true;
+    if (g_app.render.joinable()) {
+        g_app.render.join();
+    }
     g_app.core.Stop();
 }
