@@ -66,12 +66,15 @@ public class PhoneActivity extends Activity implements SensorEventListener {
     private volatile String status = "";
     private boolean started;
     private boolean resumed;
+    // 0: fill the width, 1: half way, 2: the whole picture with black sides.
+    private int zoom;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         sensors = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        zoom = getPreferences(MODE_PRIVATE).getInt("zoom", 0);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         screen = new SurfaceView(this);
@@ -167,8 +170,12 @@ public class PhoneActivity extends Activity implements SensorEventListener {
         float[] view = nativeView();
         View root = (View) screen.getParent();
         if (root.getHeight() > 0) {
-            int height = root.getHeight();
-            int width = Math.min(root.getWidth(), Math.round(height * view[2]));
+            // view[2] is the picture's width over its height; it is never stretched, only
+            // enlarged until what sticks out at the top and bottom is cut off.
+            float whole = Math.min(root.getWidth(), root.getHeight() * view[2]);
+            float share = zoom == 0 ? 1f : zoom == 1 ? .5f : 0f;
+            int width = Math.round(whole + (root.getWidth() - whole) * share);
+            int height = Math.round(width / view[2]);
             FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) screen.getLayoutParams();
             if (Math.abs(p.width - width) > 2 || Math.abs(p.height - height) > 2) {
                 p.width = width;
@@ -176,7 +183,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                 screen.setLayoutParams(p);
             }
             overlay.crossX = (root.getWidth() - width) / 2f + width * view[0];
-            overlay.crossY = height * view[1];
+            overlay.crossY = (root.getHeight() - height) / 2f + height * view[1];
         }
         int rumble = nativeRumble();
         if (resumed && rumble > 0) {
@@ -230,10 +237,10 @@ public class PhoneActivity extends Activity implements SensorEventListener {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         // cross, circle, options, lean; places as parts of width and height.
         private final float[][] spots = {
-            {.90f, .80f}, {.93f, .55f}, {.93f, .12f}, {.07f, .12f}};
-        private final String[] names = {"X", "O", "OPT", "LEAN"};
-        private final Bitmap[] icons = new Bitmap[4];
-        private final boolean[] down = new boolean[4];
+            {.90f, .80f}, {.93f, .55f}, {.93f, .12f}, {.07f, .12f}, {.17f, .12f}};
+        private final String[] names = {"X", "O", "OPT", "LEAN", "ZOOM"};
+        private final Bitmap[] icons = new Bitmap[5];
+        private final boolean[] down = new boolean[5];
         private final RectF pad = new RectF();
         private float startX, startY;
         private boolean touching, moved, click, recentering;
@@ -300,12 +307,16 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             if (press) {
                 float x = e.getX(index), y = e.getY(index);
                 int hit = -1;
-                for (int b = 0; b < 4; b++) {
+                for (int b = 0; b < 5; b++) {
                     if (Math.hypot(x - w * spots[b][0], y - h * spots[b][1]) < radius(b) * 1.2f) {
                         hit = b;
                     }
                 }
                 if (hit == 2) recenter = true;
+                if (hit == 4) {
+                    zoom = (zoom + 1) % 3;
+                    getPreferences(MODE_PRIVATE).edit().putInt("zoom", zoom).apply();
+                }
                 if (recenter) aimYaw = aimPitch = 0;
                 if (hit < 0 && touchId < 0 && pad.contains(x, y)) {
                     touchId = id;
@@ -389,7 +400,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setColor(touching ? 0x55FFFFFF : 0x2AFFFFFF);
             canvas.drawRoundRect(pad, h * .03f, h * .03f, paint);
-            for (int b = 0; b < 4; b++) {
+            for (int b = 0; b < 5; b++) {
                 float x = w * spots[b][0], y = h * spots[b][1], r = radius(b);
                 paint.setColor(down[b] ? 0xFFFFFFFF : 0xCCFFFFFF);
                 if (icons[b] != null) {
