@@ -108,6 +108,12 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                     Uri.parse("package:" + getPackageName())));
         } else if (!started) {
             started = true;
+            // The game listens for blowing. The emulator keeps trying to open the microphone,
+            // so it may be allowed at any moment.
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO}, 1);
+            }
             new Thread(this::setUpAndStart).start();
         }
     }
