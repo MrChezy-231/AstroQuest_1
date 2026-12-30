@@ -159,7 +159,8 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             env.add("MESA_SHADER_CACHE_DIR=" + new File(cache, "mesa"));
             env.add("SHADPS4_VR_REFRESH_RATE=120");
             env.add("SHADPS4_VR_PACE=2");
-            // The view the game draws, as tangents: 106 by 74 degrees, which is 16:9.
+            // The smallest scene (816x870 an eye), for 60 frames a second.
+            env.add("SHADPS4_VR_LARGEST_SIZE=3");
             env.add("SHADPS4_FRAME_STATS=1");
             status = "Starting the game...";
             File storage = new File(getFilesDir(), "core");
