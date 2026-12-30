@@ -159,10 +159,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             env.add("MESA_SHADER_CACHE_DIR=" + new File(cache, "mesa"));
             env.add("SHADPS4_VR_REFRESH_RATE=120");
             env.add("SHADPS4_VR_PACE=2");
-            env.add("SHADPS4_VR_LARGEST_SIZE=3");
             // The view the game draws, as tangents: 106 by 74 degrees, which is 16:9.
-            env.add("SHADPS4_VR_FOV_OF=headset");
-            env.add("SHADPS4_VR_HEADSET_FOV_TAN=1.3333,1.3333,0.75,0.75");
             env.add("SHADPS4_FRAME_STATS=1");
             status = "Starting the game...";
             File storage = new File(getFilesDir(), "core");
