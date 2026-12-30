@@ -194,7 +194,7 @@ void Render() {
 
         // The controller sits below and in front of the eyes and points at what the
         // crosshair shows three metres away.
-        const float offset[3] = {0.0f, -0.07f, -0.35f};
+        const float offset[3] = {0.0f, -0.16f, -0.35f};
         float placed[3];
         Rotate(head, offset, placed);
         const float tilt = std::atan2(-offset[1], 3.0f + offset[2]) + input.aim_pitch;
