@@ -117,7 +117,14 @@ public:
         AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
         AAudioStreamBuilder_setChannelCount(builder, 2);
         AAudioStreamBuilder_setSampleRate(builder, static_cast<int32_t>(sample_rate));
-        AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+        static std::atomic<int> streams{0};
+        id = ++streams;
+        // A low-latency stream may be given a tiny buffer whatever is asked for (seen: 256
+        // frames for the controller's speaker, which then keeps running dry). Ports after the
+        // first are opened as ordinary streams, which get the room.
+        AAudioStreamBuilder_setPerformanceMode(builder,
+                                               id == 1 ? AAUDIO_PERFORMANCE_MODE_LOW_LATENCY
+                                                       : AAUDIO_PERFORMANCE_MODE_NONE);
         AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_GAME);
         // Room for a deep buffer on the streams that need one (see below).
         AAudioStreamBuilder_setBufferCapacityInFrames(builder, 8192);
@@ -125,18 +132,14 @@ public:
             LOGE("unable to open an audio stream at %u Hz", sample_rate);
             stream = nullptr;
         } else {
-            static std::atomic<int> streams{0};
-            id = ++streams;
             // The stream takes sound out of its buffer a "burst" at a time. What waits in the
             // buffer is the cushion for an emulator that delivers a few milliseconds at a time
             // and is sometimes late; it is also delay. Two bursts are the least that plays
             // without gaps at all; a third is what a delay of the emulator may use up before
             // it is heard (the emulator makes up for it afterwards and fills the buffer again).
             burst = std::max(AAudioStream_getFramesPerBurst(stream), 1);
-            // Ports after the first (the controller's speaker) are fed less evenly: they
-            // get a deeper cushion.
-            const int32_t wanted = std::max({burst * 2, static_cast<int32_t>(sample_rate * 3 / 50),
-                                             id >= 2 ? 4096 : 0});
+            // The same deep cushion for every stream.
+            constexpr int32_t wanted = 8192;
             const int32_t set = AAudioStream_setBufferSizeInFrames(stream, wanted);
             const int32_t size = set > 0 ? set : AAudioStream_getBufferSizeInFrames(stream);
             // Room is made a burst at a time: several bursts is as long as a write can take
@@ -546,6 +549,8 @@ void ServeMicrophone(int fd, uint32_t sample_rate, const MicrophoneSettings& set
     ::close(fd);
 }
 
+std::atomic<int> g_pad_peak{};
+
 /// One audio port of the guest: a framed stream of "prepare" and "PCM" requests.
 void ServeAudio(int fd, MicrophoneSettings microphone) {
     static constexpr uint8_t RequestPrepare = 4;
@@ -557,6 +562,7 @@ void ServeAudio(int fd, MicrophoneSettings microphone) {
     ::setpriority(PRIO_PROCESS, 0, -16);
 
     AudioOutput output;
+    bool pad_speaker = false;
     std::vector<uint8_t> payload;
     while (true) {
         uint8_t header[5];
@@ -577,8 +583,20 @@ void ServeAudio(int fd, MicrophoneSettings microphone) {
             // channels, sample type, rate, buffer size. The core always sends 16-bit stereo.
             uint32_t sample_rate = 0;
             std::memcpy(&sample_rate, payload.data() + 2, sizeof(sample_rate));
+            pad_speaker = (payload[0] & 0x80) != 0;
             output.Open(sample_rate);
         } else if (header[0] == RequestWrite) {
+            if (pad_speaker) {
+                int peak = 0;
+                for (uint32_t i = 0; i + 1 < size; i += 2) {
+                    int16_t sample = 0;
+                    std::memcpy(&sample, payload.data() + i, sizeof(sample));
+                    peak = std::max(peak, std::min(std::abs(static_cast<int>(sample)), 32767));
+                }
+                int seen = g_pad_peak.load();
+                while (peak > seen && !g_pad_peak.compare_exchange_weak(seen, peak)) {
+                }
+            }
             output.Play(payload.data(), static_cast<int32_t>(size / 4));
         } else if (header[0] == RequestCapture && size >= 10) {
             // The connection is for the other direction from here on.
@@ -598,6 +616,10 @@ void ServeAudio(int fd, MicrophoneSettings microphone) {
 
 CoreProcess::~CoreProcess() {
     Stop();
+}
+
+int CoreProcess::TakePadSpeakerPeak() {
+    return g_pad_peak.exchange(0);
 }
 
 std::string CoreProcess::GetMessage() {

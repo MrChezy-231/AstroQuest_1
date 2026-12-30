@@ -35,6 +35,7 @@ host="$root/quest-host/cpp"
 
 javac -source 11 -target 11 -classpath "$jar" -d "$out/classes" \
   "$root/phone/java/PhoneActivity.java" \
+  "$root/phone/java/PortMenu.java" \
   "$root/quest-host/java/com/astrobotquest/vrhost/RuntimeInstaller.java"
 "$tools/d8" --lib "$jar" --min-api 32 --output "$out/dex" $(find "$out/classes" -name '*.class')
 "$tools/aapt2" link -o "$out/base.apk" -I "$jar" --manifest "$root/phone/AndroidManifest.xml" \

@@ -2,7 +2,7 @@ name: Build phone APK
 on:
   workflow_dispatch:
   push:
-    branches: [phone-port]
+    branches: [main, phone-port]
 
 jobs:
   core:

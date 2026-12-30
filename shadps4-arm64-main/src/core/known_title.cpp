@@ -86,7 +86,8 @@ std::atomic<u32> scene_size{0};
 
 /// The title drawing larger than it does on the console: every size of the headset's list (and
 /// the pictures handed to the headset) grown by the same factor, and the memory that takes.
-/// SHADPS4_TITLE_EYE_WIDTH=<pixels> is the width of the largest, 1440 on the console.
+/// SHADPS4_TITLE_EYE_WIDTH=<pixels> is the width of the largest, 1440 on the console. Less than
+/// that makes every size smaller by the same factor (the memory stays as on the console).
 struct Larger : Builds::Sizes {
     double factor{1.0};
     /// What the console's memory has to grow by for it, in MB.
@@ -98,16 +99,20 @@ const Larger& GetLarger() {
         Larger result;
         const char* value = std::getenv("SHADPS4_TITLE_EYE_WIDTH");
         const s32 width = value != nullptr ? std::atoi(value) : 0;
-        if (width <= static_cast<s32>(ConsoleSizes[LastHeadsetLevel][0])) {
+        if (width <= 0 || width == static_cast<s32>(ConsoleSizes[LastHeadsetLevel][0])) {
             return result;
         }
-        result.factor = std::min(static_cast<double>(width), 4320.0) / ConsoleSizes[6][0];
+        result.factor =
+            std::clamp(static_cast<double>(width), 864.0, 4320.0) / ConsoleSizes[6][0];
         const auto to_eighths = [&](u32 size) {
             return static_cast<u32>(std::lround(size * result.factor / 8.0)) * 8;
         };
         for (s32 level = FirstHeadsetLevel; level <= LastHeadsetLevel; ++level) {
             result.sizes[level] = {to_eighths(ConsoleSizes[level][0]),
                                    to_eighths(ConsoleSizes[level][1])};
+        }
+        if (result.factor < 1.0) {
+            return result;
         }
         // What they take grows with their pixels, and some room besides.
         static constexpr u64 MB = 1ull << 20;

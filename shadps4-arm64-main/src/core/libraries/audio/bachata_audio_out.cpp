@@ -27,7 +27,8 @@ public:
     explicit BachataPortBackend(const PortOut& port)
         : buffer_frames(port.buffer_frames), sample_rate(port.sample_rate),
           channels(port.format_info.num_channels), is_float(port.format_info.is_float),
-          sample_size(port.format_info.sample_size) {
+          sample_size(port.format_info.sample_size),
+          pad_speaker(port.type == OrbisAudioOutPort::PadSpk) {
         // The other end is a pair of speakers at the ears: surround sound is rendered for
         // that instead of being folded down. SHADPS4_VIRTUAL_SURROUND=0 turns it off.
         const char* surround = std::getenv("SHADPS4_VIRTUAL_SURROUND");
@@ -106,7 +107,10 @@ private:
         }
         transport = Platform::Bachata::AudioTransport::Connect(socket_path);
         const std::uint32_t output_size = buffer_frames * 2 * sizeof(std::int16_t);
-        if (!transport || !transport->Prepare(2, Platform::Bachata::AudioSampleType::S16LittleEndian,
+        // The high bit of the channel count tells the app that this is the controller's own
+        // speaker: what it plays there is also felt as vibration.
+        const std::uint8_t channel_info = pad_speaker ? 0x82 : 2;
+        if (!transport || !transport->Prepare(channel_info, Platform::Bachata::AudioSampleType::S16LittleEndian,
                                               sample_rate, output_size)) {
             transport.reset();
             failed = true;
@@ -127,6 +131,7 @@ private:
     bool is_float;
     std::uint8_t sample_size;
     bool failed{};
+    const bool pad_speaker;
     std::atomic<float> channel_gain{1.0f};
 };
 

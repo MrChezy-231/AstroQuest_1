@@ -92,6 +92,9 @@ public:
     };
     Usage GetUsage() const;
 
+    /// The loudest sample (0 to 32767) played on the controller's speaker since last asked.
+    static int TakePadSpeakerPeak();
+
     /// Applies to microphone ports the game opens from now on.
     void SetMicrophone(bool enabled, float gain, bool test_signal = false);
     /// The player blows with buttons, or has stopped: what the game hears follows at once.

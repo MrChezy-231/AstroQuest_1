@@ -2,8 +2,10 @@
 package com.astrobotquest.vrhost;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -19,6 +21,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
@@ -39,6 +42,9 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 public class PhoneActivity extends Activity implements SensorEventListener {
     static {
         System.loadLibrary("astrophone");
@@ -51,7 +57,12 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             String game, String log, String[] env);
     private native void nativeHead(float[] quat);
     private native void nativeInput(int buttons, float x, float y, boolean lean, boolean recenter,
-            float aimYaw, float aimPitch, boolean touch, float touchX, float touchY);
+            float aimYaw, float aimPitch, boolean touch, float touchX, float touchY,
+            float lookYaw, float lookPitch, boolean follow);
+    private native void nativePicture(int x, int y, int width, int height);
+    private native void nativeRefreshRate(int rate);
+    private native int nativePadSpeaker();
+    private native void nativeGyroLean(boolean on);
     private native int nativeRumble();
     private native float[] nativeView();
     private native String nativeMessage();
@@ -66,15 +77,39 @@ public class PhoneActivity extends Activity implements SensorEventListener {
     private volatile String status = "";
     private boolean started;
     private boolean resumed;
-    // 0: fill the width, 1: half way, 2: the whole picture with black sides.
-    private int zoom;
+    // The port's settings, kept between starts.
+    // 0: fill the width, 1: half way, 2: the whole picture with blurred sides.
+    int zoom;
+    String language;
+    int fpsLimit;
+    boolean showFps, autoFollow, touchLook, haptics;
+    int strength;
+    boolean gyroLean;
+    // The scene's size in percent of the console's smallest; taken up at the next start.
+    int renderScale;
+    private PortMenu menu;
+    private boolean asking;
+    private int fps, countedFrames;
+    private long countedSince;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         sensors = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-        zoom = getPreferences(MODE_PRIVATE).getInt("zoom16", 2);
+        SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        zoom = prefs.getInt("zoom16", 2);
+        language = prefs.getString("lang", null);
+        fpsLimit = prefs.getInt("fps", 60);
+        showFps = prefs.getBoolean("showFps", false);
+        autoFollow = prefs.getBoolean("follow", false);
+        touchLook = prefs.getBoolean("touchLook", false);
+        haptics = prefs.getBoolean("haptics", true);
+        strength = prefs.getInt("strength", 1);
+        gyroLean = prefs.getBoolean("gyroLean", true);
+        renderScale = prefs.getInt("renderScale", 100);
+        nativeRefreshRate(fpsLimit * 2);
+        nativeGyroLean(gyroLean);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         screen = new SurfaceView(this);
@@ -88,25 +123,86 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             }
         });
         overlay = new Overlay(this);
-        root.addView(screen, new FrameLayout.LayoutParams(1, 1, Gravity.CENTER));
+        root.addView(screen, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         root.addView(overlay);
+        menu = new PortMenu(this);
+        root.addView(menu);
         setContentView(root);
         handler.post(this::tick);
+        handler.post(this::vibrate);
     }
 
-    @Override protected void onResume() {
-        super.onResume();
-        resumed = true;
-        Sensor sensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
-        if (sensor != null) sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME);
+    String text(String russian, String english) {
+        return "en".equals(language) ? english : russian;
+    }
+
+    /** Writes the settings down and puts into effect what can change while the game runs. */
+    void settingsChanged() {
+        getPreferences(MODE_PRIVATE).edit().putInt("zoom16", zoom).putString("lang", language)
+                .putInt("fps", fpsLimit).putBoolean("showFps", showFps)
+                .putBoolean("follow", autoFollow).putBoolean("touchLook", touchLook)
+                .putBoolean("haptics", haptics).putInt("strength", strength)
+                .putBoolean("gyroLean", gyroLean).putInt("renderScale", renderScale).apply();
+        nativeRefreshRate(fpsLimit * 2);
+        nativeGyroLean(gyroLean);
+        overlay.settingsChanged();
+    }
+
+    private void hideBars() {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-        nativePause(false);
-        if (!Environment.isExternalStorageManager()) {
-            status = "Allow access to all files, then come back";
+    }
+
+    private void askLanguage() {
+        asking = true;
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Язык / Language")
+                .setCancelable(false)
+                .setItems(new String[] {"Русский", "English"}, (dialog, which) -> {
+                    language = which == 0 ? "ru" : "en";
+                    settingsChanged();
+                    showInstructions();
+                })
+                .show();
+    }
+
+    private void showInstructions() {
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(text("Как играть", "How to play"))
+                .setCancelable(false)
+                .setMessage(text(
+                        "Поворачивайте телефон, чтобы осматриваться.\n\n"
+                        + "Кнопка с тремя полосками:\n"
+                        + "• одно нажатие: пауза игры\n"
+                        + "• два нажатия: настройки порта\n"
+                        + "• удержание полсекунды: камера снова смотрит прямо\n\n"
+                        + "Папка с игрой: AstroMobile/games/CUSA12392",
+                        "Turn the phone to look around.\n\n"
+                        + "The button with three lines:\n"
+                        + "• one tap: the game's pause menu\n"
+                        + "• two taps: the port's settings\n"
+                        + "• hold half a second: the camera looks ahead again\n\n"
+                        + "Game folder: AstroMobile/games/CUSA12392"))
+                .setPositiveButton("OK", (dialog, which) -> {
+                    asking = false;
+                    hideBars();
+                    begin();
+                })
+                .show();
+    }
+
+    /** Asks for what is missing, then starts the game, once. */
+    private void begin() {
+        if (asking || started) return;
+        if (language == null) {
+            askLanguage();
+        } else if (!Environment.isExternalStorageManager()) {
+            status = text("Разрешите доступ ко всем файлам и вернитесь",
+                    "Allow access to all files, then come back");
             startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                     Uri.parse("package:" + getPackageName())));
-        } else if (!started) {
+        } else {
             started = true;
             // The game listens for blowing. The emulator keeps trying to open the microphone,
             // so it may be allowed at any moment.
@@ -116,6 +212,16 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             }
             new Thread(this::setUpAndStart).start();
         }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        Sensor sensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+        if (sensor != null) sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME);
+        hideBars();
+        nativePause(false);
+        begin();
     }
 
     @Override protected void onPause() {
@@ -142,40 +248,96 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             new File(cache, "mesa").mkdirs();
             nativeLogFile(new File(base, "host.log").getAbsolutePath());
             if (!eboot.isFile()) {
-                status = "Put the game folder into AstroMobile/games/CUSA12392, then restart";
+                status = text("Положите папку игры в AstroMobile/games/CUSA12392 и перезапустите",
+                        "Put the game folder into AstroMobile/games/CUSA12392, then restart");
                 return;
             }
-            status = "Installing the emulator...";
+            status = text("Устанавливаю эмулятор...", "Installing the emulator...");
             File runtime = new File(getFilesDir(), "runtime");
             RuntimeInstaller.install(this, runtime);
             File config = new File(data, "shadPS4/config.json");
-            if (!config.exists()) {
-                Files.write(config.toPath(), "{\"Vulkan\":{\"pipeline_cache_enabled\":true}}"
-                        .getBytes(StandardCharsets.UTF_8));
-            }
+            configure(config);
             List<String> env = new ArrayList<>();
             env.add("XDG_DATA_HOME=" + data);
             env.add("XDG_CACHE_HOME=" + cache);
             env.add("MESA_SHADER_CACHE_DIR=" + new File(cache, "mesa"));
             env.add("SHADPS4_VR_REFRESH_RATE=120");
             env.add("SHADPS4_VR_PACE=2");
+            // The language of the console, which the game speaks.
+            env.add("SHADPS4_CONSOLE_LANGUAGE=" + language);
             // The smallest scene (816x870 an eye), for 60 frames a second.
             env.add("SHADPS4_VR_LARGEST_SIZE=3");
+            if (renderScale < 100) {
+                // The width of the game's largest eye picture, 1440 on the console; every size
+                // shrinks with it: 656x696 at 80 percent, 528x568 at 65.
+                env.add("SHADPS4_TITLE_EYE_WIDTH=" + 1440 * renderScale / 100);
+            }
             // Experiment: the right eye's scene is not drawn. The phone shows the left eye only.
             env.add("SHADPS4_DBG_SKIP_SECOND_EYE=1");
             env.add("SHADPS4_FRAME_STATS=1");
-            status = "Starting the game...";
+            status = text("Запускаю игру...", "Starting the game...");
             File storage = new File(getFilesDir(), "core");
             storage.mkdirs();
             nativeStartCore(getApplicationInfo().nativeLibraryDir + "/libastro_ld.so",
                     runtime.getAbsolutePath(), storage.getAbsolutePath(), eboot.getAbsolutePath(),
                     new File(base, "core.log").getAbsolutePath(), env.toArray(new String[0]));
         } catch (IOException e) {
-            status = "Setup failed: " + e.getMessage();
+            status = text("Ошибка установки: ", "Setup failed: ") + e.getMessage();
         }
     }
 
-    /** Twenty times a second: picture shape, vibration, errors. */
+    /** Sets what the port needs in the emulator's settings and leaves the rest as it is. */
+    private void configure(File file) throws IOException {
+        try {
+            JSONObject all = new JSONObject();
+            if (file.exists()) {
+                try {
+                    all = new JSONObject(new String(Files.readAllBytes(file.toPath()),
+                            StandardCharsets.UTF_8));
+                } catch (JSONException damaged) {
+                    // Written anew below.
+                }
+            }
+            JSONObject vulkan = all.optJSONObject("Vulkan");
+            if (vulkan == null) {
+                vulkan = new JSONObject();
+                all.put("Vulkan", vulkan);
+            }
+            vulkan.put("pipeline_cache_enabled", true);
+            vulkan.put("vkvalidation_core_enabled", false);
+            Files.write(file.toPath(), all.toString(2).getBytes(StandardCharsets.UTF_8));
+        } catch (JSONException e) {
+            throw new IOException(e);
+        }
+    }
+
+    private void buzz(int power) {
+        if (resumed && power > 0) {
+            vibrator.vibrate(VibrationEffect.createOneShot(40, power));
+        }
+    }
+
+    /** About thirty times a second: the game's motors, and the controller's speaker felt. */
+    private void vibrate() {
+        int motors = Math.min(255, nativeRumble());
+        int peak = nativePadSpeaker();
+        int sound = 0;
+        // Below this the speaker is as good as silent.
+        if (haptics && peak > 700) {
+            float scale = strength == 0 ? .3f : strength == 1 ? .6f : 1f;
+            sound = Math.max(1, Math.min(255,
+                    Math.round(255 * scale * (float) Math.sqrt(peak / 32767f))));
+        }
+        buzz(motors);
+        if (sound > 0) {
+            // The sound itself waits in its buffer for about this long before it is heard.
+            final int felt = sound;
+            handler.postDelayed(() -> buzz(Math.max(felt, motors)), 150);
+        }
+        handler.postDelayed(this::vibrate, 30);
+    }
+
+    /** Twenty times a second: picture shape, frame count, errors. */
     private void tick() {
         float[] view = nativeView();
         View root = (View) screen.getParent();
@@ -186,24 +348,26 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             float share = zoom == 0 ? 1f : zoom == 1 ? .5f : 0f;
             int width = Math.round(whole + (root.getWidth() - whole) * share);
             int height = Math.round(width / view[2]);
-            FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) screen.getLayoutParams();
-            if (Math.abs(p.width - width) > 2 || Math.abs(p.height - height) > 2) {
-                p.width = width;
-                p.height = height;
-                screen.setLayoutParams(p);
-            }
+            nativePicture((root.getWidth() - width) / 2, (root.getHeight() - height) / 2,
+                    width, height);
             overlay.crossX = (root.getWidth() - width) / 2f + width * view[0];
             overlay.crossY = (root.getHeight() - height) / 2f + height * view[1];
         }
-        int rumble = nativeRumble();
-        if (resumed && rumble > 0) {
-            vibrator.vibrate(VibrationEffect.createOneShot(80, Math.min(255, rumble)));
-        }
         String message = nativeMessage();
         if (view[3] > 0) status = "";
-        overlay.status = message.isEmpty() ? status : message + " (see AstroMobile/core.log)";
+        overlay.status = message.isEmpty() ? status
+                : message + text(" (см. AstroMobile/core.log)", " (see AstroMobile/core.log)");
         int frames = nativeFrames();
-        if (frames < 0) overlay.status = "frames " + -frames + ": picture is still black";
+        if (frames < 0) {
+            overlay.status = text("кадров ", "frames ") + -frames
+                    + text(": картинка пока чёрная", ": picture is still black");
+        }
+        long now = SystemClock.uptimeMillis();
+        if (now - countedSince >= 1000) {
+            fps = Math.round((Math.abs(frames) - countedFrames) * 1000f / (now - countedSince));
+            countedFrames = Math.abs(frames);
+            countedSince = now;
+        }
         overlay.invalidate();
         handler.postDelayed(this::tick, 50);
     }
@@ -241,7 +405,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
     @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
     /** The buttons, the stick and the crosshair. */
-    private final class Overlay extends View {
+    final class Overlay extends View {
         float crossX, crossY;
         String status = "";
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -250,6 +414,27 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             {.83f, .79f}, {.91f, .56f}, {.93f, .12f}, {.07f, .12f}, {.17f, .12f}, {.72f, .64f}};
         private final String[] names = {"X", "O", "OPT", "LEAN", "ZOOM", "[]"};
         private final Bitmap[] icons = new Bitmap[6];
+        private Bitmap stickIcon;
+        private float lookYaw, lookPitch;
+        // The options button: a tap, two taps and a long hold mean different things.
+        private int optId = -1;
+        private boolean optPulse, optLong, tapPending, secondTap;
+        private final Runnable optHold = () -> {
+            optLong = true;
+            aimYaw = aimPitch = lookYaw = lookPitch = 0;
+            recentering = true;
+            send();
+            vibrator.vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE));
+        };
+        private final Runnable optTap = () -> {
+            tapPending = false;
+            optPulse = true;
+            send();
+            postDelayed(() -> {
+                optPulse = false;
+                send();
+            }, 150);
+        };
         private final boolean[] down = new boolean[6];
         private final RectF pad = new RectF();
         private float startX, startY;
@@ -267,6 +452,11 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                 } catch (IOException ignored) {
                     // A button without a picture is drawn with its name.
                 }
+            }
+            try (InputStream in = context.getAssets().open("btn_stick.png")) {
+                stickIcon = BitmapFactory.decodeStream(in);
+            } catch (IOException ignored) {
+                // Drawn as a plain circle.
             }
         }
 
@@ -294,10 +484,28 @@ public class PhoneActivity extends Activity implements SensorEventListener {
 
         private void send() {
             int buttons = (down[0] ? 0x4000 : 0) | (down[1] ? 0x2000 : 0)
-                    | (down[2] ? 0x8 : 0) | (down[5] ? 0x8000 : 0) | (click ? 0x100000 : 0);
+                    | (optPulse ? 0x8 : 0) | (down[5] ? 0x8000 : 0) | (click ? 0x100000 : 0);
             nativeInput(buttons, stickX, stickY, down[3], recentering, aimYaw, aimPitch,
-                    touching || click, touchX, touchY);
+                    touching || click, touchX, touchY, lookYaw, lookPitch, autoFollow);
             recentering = false;
+        }
+
+        /** Lets go of everything, for when the menu takes the screen. */
+        void release() {
+            removeCallbacks(optHold);
+            removeCallbacks(optTap);
+            tapPending = optPulse = touching = click = false;
+            optId = stickId = aimId = touchId = -1;
+            java.util.Arrays.fill(down, false);
+            stickX = stickY = 0;
+            send();
+            invalidate();
+        }
+
+        void settingsChanged() {
+            if (!touchLook) lookYaw = lookPitch = 0;
+            send();
+            invalidate();
         }
 
         private float radius(int button) {
@@ -313,7 +521,6 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                     || action == MotionEvent.ACTION_POINTER_DOWN;
             boolean release = action == MotionEvent.ACTION_UP
                     || action == MotionEvent.ACTION_POINTER_UP;
-            boolean recenter = false;
             int id = e.getPointerId(index);
             if (press) {
                 float x = e.getX(index), y = e.getY(index);
@@ -323,12 +530,18 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                         hit = b;
                     }
                 }
-                if (hit == 2) recenter = true;
+                if (hit == 2 && optId < 0) {
+                    optId = id;
+                    optLong = false;
+                    secondTap = tapPending;
+                    tapPending = false;
+                    removeCallbacks(optTap);
+                    postDelayed(optHold, 500);
+                }
                 if (hit == 4) {
                     zoom = (zoom + 1) % 3;
-                    getPreferences(MODE_PRIVATE).edit().putInt("zoom16", zoom).apply();
+                    PhoneActivity.this.settingsChanged();
                 }
-                if (recenter) aimYaw = aimPitch = 0;
                 if (hit < 0 && touchId < 0 && pad.contains(x, y)) {
                     touchId = id;
                     startX = x;
@@ -351,11 +564,18 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                 float x = e.getX(i), y = e.getY(i);
                 if (pointer == stickId) {
                     stickX = clamp((x - w * .14f) / (h * .13f));
-                    stickY = clamp((y - h * .70f) / (h * .13f));
+                    stickY = clamp((y - h * .78f) / (h * .13f));
                 } else if (pointer == aimId) {
-                    // A finger on the free right side turns the controller a little.
-                    aimYaw = limit(aimYaw - (x - lastX) / h * .6f);
-                    aimPitch = limit(aimPitch - (y - lastY) / h * .6f);
+                    // A finger on the free right side turns the view, where that is switched
+                    // on, and otherwise the controller a little.
+                    if (touchLook) {
+                        lookYaw -= (x - lastX) / h * 2.2f;
+                        lookPitch = Math.max(-.9f,
+                                Math.min(.9f, lookPitch - (y - lastY) / h * 1.6f));
+                    } else {
+                        aimYaw = limit(aimYaw - (x - lastX) / h * .6f);
+                        aimPitch = limit(aimPitch - (y - lastY) / h * .6f);
+                    }
                     lastX = x;
                     lastY = y;
                 } else if (pointer == touchId) {
@@ -388,8 +608,24 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                     }
                 }
             }
-            recentering |= recenter;
+            boolean openMenu = false;
+            if (optId >= 0 && (action == MotionEvent.ACTION_CANCEL || (release && id == optId))) {
+                optId = -1;
+                removeCallbacks(optHold);
+                if (release && !optLong) {
+                    if (secondTap) {
+                        openMenu = true;
+                    } else {
+                        tapPending = true;
+                        postDelayed(optTap, 300);
+                    }
+                }
+            }
             send();
+            if (openMenu) {
+                release();
+                menu.open();
+            }
             invalidate();
             return true;
         }
@@ -424,11 +660,24 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                     canvas.drawText(names[b], x, y + r * .16f, paint);
                 }
             }
-            paint.setColor(0x33FFFFFF);
-            canvas.drawCircle(w * .14f, h * .70f, h * .13f, paint);
+            float sx = w * .14f, sy = h * .78f, sr = h * .13f;
+            if (stickIcon != null) {
+                paint.setColor(0xAAFFFFFF);
+                canvas.drawBitmap(stickIcon, null, new RectF(sx - sr, sy - sr, sx + sr, sy + sr),
+                        paint);
+            } else {
+                paint.setColor(0x33FFFFFF);
+                canvas.drawCircle(sx, sy, sr, paint);
+            }
             paint.setColor(0x99FFFFFF);
-            canvas.drawCircle(w * .14f + stickX * h * .095f, h * .70f + stickY * h * .095f,
-                    h * .055f, paint);
+            canvas.drawCircle(sx + stickX * h * .095f, sy + stickY * h * .095f, h * .055f, paint);
+            if (showFps) {
+                paint.setColor(0xAAFFFFFF);
+                paint.setTextSize(h * .032f);
+                paint.setTextAlign(Paint.Align.LEFT);
+                canvas.drawText("FPS " + fps, h * .02f, h * .035f, paint);
+                paint.setTextAlign(Paint.Align.CENTER);
+            }
             paint.setColor(Color.WHITE);
             paint.setTextSize(h * .035f);
             canvas.drawText(status, w / 2, h * .06f, paint);
