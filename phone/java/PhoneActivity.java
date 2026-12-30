@@ -161,6 +161,8 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             env.add("SHADPS4_VR_PACE=2");
             // The smallest scene (816x870 an eye), for 60 frames a second.
             env.add("SHADPS4_VR_LARGEST_SIZE=3");
+            // Experiment: the right eye's scene is not drawn. The phone shows the left eye only.
+            env.add("SHADPS4_DBG_SKIP_SECOND_EYE=1");
             env.add("SHADPS4_FRAME_STATS=1");
             status = "Starting the game...";
             File storage = new File(getFilesDir(), "core");
@@ -245,7 +247,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         // cross, circle, options, lean; places as parts of width and height.
         private final float[][] spots = {
-            {.83f, .79f}, {.72f, .64f}, {.93f, .12f}, {.07f, .12f}, {.17f, .12f}, {.91f, .56f}};
+            {.83f, .79f}, {.91f, .56f}, {.93f, .12f}, {.07f, .12f}, {.17f, .12f}, {.72f, .64f}};
         private final String[] names = {"X", "O", "OPT", "LEAN", "ZOOM", "[]"};
         private final Bitmap[] icons = new Bitmap[6];
         private final boolean[] down = new boolean[6];
@@ -299,7 +301,8 @@ public class PhoneActivity extends Activity implements SensorEventListener {
         }
 
         private float radius(int button) {
-            return getHeight() * (button == 0 ? .12f : .08f);
+            // Cross (0) is the largest, then circle (1) and square (5).
+            return getHeight() * (button == 0 ? .138f : button == 1 || button == 5 ? .10f : .08f);
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
