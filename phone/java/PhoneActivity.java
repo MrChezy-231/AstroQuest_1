@@ -164,6 +164,13 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             env.add("SHADPS4_VR_FOV_OF=headset");
             env.add("SHADPS4_VR_HEADSET_FOV_TAN=1.3333,1.3333,0.75,0.75");
             env.add("SHADPS4_FRAME_STATS=1");
+            // As the original app runs on the headset: no multisampling, and the GPU driver
+            // draws straight into its images instead of in tiles. Adreno 735 also gets the
+            // driver's depth shortcut (LRZ) and image compression (UBWC) switched off: both
+            // can leave black blocks and stripes where the driver gets a new chip wrong.
+            env.add("SHADPS4_MAX_MSAA=1");
+            env.add("TU_DEBUG=sysmem,nolrz,noubwc");
+            env.add("IR3_SHADER_DEBUG=nopreamble");
             status = "Starting the game...";
             File storage = new File(getFilesDir(), "core");
             storage.mkdirs();
