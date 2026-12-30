@@ -74,7 +74,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         sensors = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-        zoom = getPreferences(MODE_PRIVATE).getInt("zoom", 0);
+        zoom = getPreferences(MODE_PRIVATE).getInt("zoom16", 2);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         screen = new SurfaceView(this);
@@ -157,8 +157,12 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             env.add("XDG_DATA_HOME=" + data);
             env.add("XDG_CACHE_HOME=" + cache);
             env.add("MESA_SHADER_CACHE_DIR=" + new File(cache, "mesa"));
-            env.add("SHADPS4_VR_REFRESH_RATE=60");
-            env.add("SHADPS4_VR_STEADY_FPS=30");
+            env.add("SHADPS4_VR_REFRESH_RATE=120");
+            env.add("SHADPS4_VR_PACE=2");
+            env.add("SHADPS4_VR_LARGEST_SIZE=3");
+            // The view the game draws, as tangents: 106 by 74 degrees, which is 16:9.
+            env.add("SHADPS4_VR_FOV_OF=headset");
+            env.add("SHADPS4_VR_HEADSET_FOV_TAN=1.3333,1.3333,0.75,0.75");
             env.add("SHADPS4_FRAME_STATS=1");
             status = "Starting the game...";
             File storage = new File(getFilesDir(), "core");
@@ -243,10 +247,10 @@ public class PhoneActivity extends Activity implements SensorEventListener {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         // cross, circle, options, lean; places as parts of width and height.
         private final float[][] spots = {
-            {.90f, .80f}, {.93f, .55f}, {.93f, .12f}, {.07f, .12f}, {.17f, .12f}};
-        private final String[] names = {"X", "O", "OPT", "LEAN", "ZOOM"};
-        private final Bitmap[] icons = new Bitmap[5];
-        private final boolean[] down = new boolean[5];
+            {.83f, .79f}, {.72f, .64f}, {.93f, .12f}, {.07f, .12f}, {.17f, .12f}, {.91f, .56f}};
+        private final String[] names = {"X", "O", "OPT", "LEAN", "ZOOM", "[]"};
+        private final Bitmap[] icons = new Bitmap[6];
+        private final boolean[] down = new boolean[6];
         private final RectF pad = new RectF();
         private float startX, startY;
         private boolean touching, moved, click, recentering;
@@ -256,7 +260,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
 
         Overlay(Context context) {
             super(context);
-            String[] files = {"btn_cross", "btn_circle", "btn_opt", "btn_lean"};
+            String[] files = {"btn_cross", "btn_circle", "btn_opt", "btn_lean", "btn_zoom", "btn_square"};
             for (int i = 0; i < files.length; i++) {
                 try (InputStream in = context.getAssets().open(files[i] + ".png")) {
                     icons[i] = whiten(BitmapFactory.decodeStream(in));
@@ -290,14 +294,14 @@ public class PhoneActivity extends Activity implements SensorEventListener {
 
         private void send() {
             int buttons = (down[0] ? 0x4000 : 0) | (down[1] ? 0x2000 : 0)
-                    | (down[2] ? 0x8 : 0) | (click ? 0x100000 : 0);
+                    | (down[2] ? 0x8 : 0) | (down[5] ? 0x8000 : 0) | (click ? 0x100000 : 0);
             nativeInput(buttons, stickX, stickY, down[3], recentering, aimYaw, aimPitch,
                     touching || click, touchX, touchY);
             recentering = false;
         }
 
         private float radius(int button) {
-            return getHeight() * (button < 2 ? .11f : .08f);
+            return getHeight() * (button == 0 ? .095f : .08f);
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
@@ -313,7 +317,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             if (press) {
                 float x = e.getX(index), y = e.getY(index);
                 int hit = -1;
-                for (int b = 0; b < 5; b++) {
+                for (int b = 0; b < 6; b++) {
                     if (Math.hypot(x - w * spots[b][0], y - h * spots[b][1]) < radius(b) * 1.2f) {
                         hit = b;
                     }
@@ -321,7 +325,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                 if (hit == 2) recenter = true;
                 if (hit == 4) {
                     zoom = (zoom + 1) % 3;
-                    getPreferences(MODE_PRIVATE).edit().putInt("zoom", zoom).apply();
+                    getPreferences(MODE_PRIVATE).edit().putInt("zoom16", zoom).apply();
                 }
                 if (recenter) aimYaw = aimPitch = 0;
                 if (hit < 0 && touchId < 0 && pad.contains(x, y)) {
@@ -345,8 +349,8 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                 int pointer = e.getPointerId(i);
                 float x = e.getX(i), y = e.getY(i);
                 if (pointer == stickId) {
-                    stickX = clamp((x - w * .14f) / (h * .18f));
-                    stickY = clamp((y - h * .70f) / (h * .18f));
+                    stickX = clamp((x - w * .14f) / (h * .13f));
+                    stickY = clamp((y - h * .70f) / (h * .13f));
                 } else if (pointer == aimId) {
                     // A finger on the free right side turns the controller a little.
                     aimYaw = limit(aimYaw - (x - lastX) / h * .6f);
@@ -359,7 +363,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                     touchY = (y - pad.top) / pad.height();
                     if (Math.hypot(x - startX, y - startY) > h * .03f) moved = true;
                 } else {
-                    for (int b = 0; b < 4; b++) {
+                    for (int b = 0; b < 6; b++) {
                         if (Math.hypot(x - w * spots[b][0], y - h * spots[b][1])
                                 < radius(b) * 1.2f) {
                             down[b] = true;
@@ -406,7 +410,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setColor(touching ? 0x55FFFFFF : 0x2AFFFFFF);
             canvas.drawRoundRect(pad, h * .03f, h * .03f, paint);
-            for (int b = 0; b < 5; b++) {
+            for (int b = 0; b < 6; b++) {
                 float x = w * spots[b][0], y = h * spots[b][1], r = radius(b);
                 paint.setColor(down[b] ? 0xFFFFFFFF : 0xCCFFFFFF);
                 if (icons[b] != null) {
@@ -420,10 +424,10 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                 }
             }
             paint.setColor(0x33FFFFFF);
-            canvas.drawCircle(w * .14f, h * .70f, h * .18f, paint);
+            canvas.drawCircle(w * .14f, h * .70f, h * .13f, paint);
             paint.setColor(0x99FFFFFF);
-            canvas.drawCircle(w * .14f + stickX * h * .13f, h * .70f + stickY * h * .13f,
-                    h * .08f, paint);
+            canvas.drawCircle(w * .14f + stickX * h * .095f, h * .70f + stickY * h * .095f,
+                    h * .055f, paint);
             paint.setColor(Color.WHITE);
             paint.setTextSize(h * .035f);
             canvas.drawText(status, w / 2, h * .06f, paint);

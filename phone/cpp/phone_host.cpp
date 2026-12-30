@@ -23,8 +23,8 @@ namespace {
 
 namespace Protocol = Core::Vr::Protocol;
 
-constexpr uint32_t EyeWidth = 960;
-constexpr uint32_t EyeHeight = 1080;
+constexpr uint32_t EyeWidth = 1280;
+constexpr uint32_t EyeHeight = 720;
 
 struct Quat {
     float x{}, y{}, z{}, w{1.0f};
@@ -114,8 +114,19 @@ void Render() {
     bool swap = false;
     auto next = std::chrono::steady_clock::now();
 
+    // The emulated headset's refreshes, 120 a second, on a thread of their own: showing a
+    // picture may wait for the screen, and the game's clock must not.
+    std::thread refreshes{[] {
+        auto due = std::chrono::steady_clock::now();
+        while (!g_app.quit) {
+            due += std::chrono::microseconds(8333);
+            std::this_thread::sleep_until(due);
+            g_app.core.SendRefresh(120.0f);
+        }
+    }};
+
     while (!g_app.quit) {
-        next += std::chrono::microseconds(16667);
+        next += std::chrono::microseconds(8333);
         std::this_thread::sleep_until(next);
 
         {
@@ -168,7 +179,7 @@ void Render() {
         const Quat head = Mul(zero, input.head);
         Rotate(head, ahead, forward);
         const float flat = std::max(0.2f, std::hypot(forward[0], forward[2]));
-        lean += ((input.lean ? 0.5f : 0.0f) - lean) * 0.2f;
+        lean += ((input.lean ? 0.5f : 0.0f) - lean) * 0.1f;
 
         Protocol::Pose pose;
         pose.position[0] = forward[0] / flat * lean;
@@ -178,7 +189,6 @@ void Render() {
         pose.orientation[1] = head.y;
         pose.orientation[2] = head.z;
         pose.orientation[3] = head.w;
-        g_app.core.SendRefresh(60.0f);
         g_app.core.SendOptics(0.063f);
         g_app.core.SendPose(pose);
 
@@ -207,9 +217,11 @@ void Render() {
         pad.orientation[3] = aim.w;
         g_app.core.SendPadPose(pad);
 
+        bool fresh = false;
         if (const auto frame = g_app.core.TakeFrame()) {
             if (frames.IsValid(frame->buffer)) {
                 last_buffer = static_cast<int>(frame->buffer);
+                fresh = true;
                 swap = frame->swap_red_blue != 0;
                 std::scoped_lock lock{g_app.mutex};
                 std::copy(frame->fov, frame->fov + 4, g_app.fov);
@@ -219,7 +231,7 @@ void Render() {
                 }
             }
         }
-        if (last_buffer >= 0 && gl.surface != EGL_NO_SURFACE) {
+        if (fresh && gl.surface != EGL_NO_SURFACE) {
             EGLint width = 0, height = 0;
             eglQuerySurface(gl.display, gl.surface, EGL_WIDTH, &width);
             eglQuerySurface(gl.display, gl.surface, EGL_HEIGHT, &height);
@@ -242,6 +254,7 @@ void Render() {
         }
     }
 
+    refreshes.join();
     blitter.Destroy();
     frames.Destroy(gl.display);
     eglMakeCurrent(gl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);

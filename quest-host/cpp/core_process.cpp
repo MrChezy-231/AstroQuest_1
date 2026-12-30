@@ -119,6 +119,8 @@ public:
         AAudioStreamBuilder_setSampleRate(builder, static_cast<int32_t>(sample_rate));
         AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
         AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_GAME);
+        // Room for a deep buffer on the streams that need one (see below).
+        AAudioStreamBuilder_setBufferCapacityInFrames(builder, 8192);
         if (AAudioStreamBuilder_openStream(builder, &stream) != AAUDIO_OK) {
             LOGE("unable to open an audio stream at %u Hz", sample_rate);
             stream = nullptr;
@@ -131,8 +133,10 @@ public:
             // without gaps at all; a third is what a delay of the emulator may use up before
             // it is heard (the emulator makes up for it afterwards and fills the buffer again).
             burst = std::max(AAudioStream_getFramesPerBurst(stream), 1);
-            const int32_t wanted =
-                std::max(burst * 2, static_cast<int32_t>(sample_rate * 3 / 50));
+            // Ports after the first (the controller's speaker) are fed less evenly: they
+            // get a deeper cushion.
+            const int32_t wanted = std::max({burst * 2, static_cast<int32_t>(sample_rate * 3 / 50),
+                                             id >= 2 ? 4096 : 0});
             const int32_t set = AAudioStream_setBufferSizeInFrames(stream, wanted);
             const int32_t size = set > 0 ? set : AAudioStream_getBufferSizeInFrames(stream);
             // Room is made a burst at a time: several bursts is as long as a write can take
