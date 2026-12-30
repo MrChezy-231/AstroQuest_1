@@ -12,7 +12,6 @@
 #include <thread>
 #include <vector>
 
-#include <android/hardware_buffer.h>
 #include <android/native_window_jni.h>
 #include <jni.h>
 
@@ -24,38 +23,8 @@ namespace {
 
 namespace Protocol = Core::Vr::Protocol;
 
-constexpr uint32_t EyeWidth = 1280;
-constexpr uint32_t EyeHeight = 720;
-
-/// The emulator draws straight into the shared buffers only when a row in memory is exactly as
-/// long as the picture is wide. Gralloc pads some widths (2560 becomes 2816 on Adreno 735), so
-/// ask it which of these it leaves alone. The shape on screen comes from the field of view, not
-/// from the buffer size. 1920 is known to work and is the last resort.
-uint32_t PickBufferWidth() {
-    for (const uint32_t width : {EyeWidth * 2, 2816u, 2688u, 2432u, 3072u, 2304u}) {
-        AHardwareBuffer_Desc wanted{};
-        wanted.width = width;
-        wanted.height = EyeHeight;
-        wanted.layers = 1;
-        wanted.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
-        // The same usage as in FrameBuffers::Create: the padding depends on it.
-        wanted.usage =
-            AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER |
-            AHARDWAREBUFFER_USAGE_CPU_READ_RARELY | AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY;
-        AHardwareBuffer* buffer = nullptr;
-        if (AHardwareBuffer_allocate(&wanted, &buffer) != 0) {
-            continue;
-        }
-        AHardwareBuffer_Desc actual{};
-        AHardwareBuffer_describe(buffer, &actual);
-        AHardwareBuffer_release(buffer);
-        LOGI("buffer width %u gets stride %u", width, actual.stride);
-        if (actual.stride == width) {
-            return width;
-        }
-    }
-    return 1920;
-}
+constexpr uint32_t EyeWidth = 960;
+constexpr uint32_t EyeHeight = 1080;
 
 struct Quat {
     float x{}, y{}, z{}, w{1.0f};
@@ -131,7 +100,7 @@ void Render() {
 
     FrameBuffers frames;
     FrameBlitter blitter;
-    if (!frames.Create(gl.display, PickBufferWidth(), EyeHeight, g_app.core) || !blitter.Create()) {
+    if (!frames.Create(gl.display, EyeWidth * 2, EyeHeight, g_app.core) || !blitter.Create()) {
         LOGE("unable to set up the frame buffers");
         return;
     }
@@ -386,7 +355,7 @@ JNI(jint, nativeRumble)(JNIEnv*, jobject) {
 
 /// Where the optical axis is in the picture, and the picture's width over its height.
 JNI(jfloatArray, nativeView)(JNIEnv* env, jobject) {
-    float out[4] = {0.5f, 0.5f, static_cast<float>(EyeWidth) / EyeHeight, 0.0f};
+    float out[4] = {0.5f, 0.5f, 16.0f / 9.0f, 0.0f};
     {
         std::scoped_lock lock{g_app.mutex};
         const float* f = g_app.fov;
