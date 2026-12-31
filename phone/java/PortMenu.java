@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package com.astrobotquest.vrhost;
 
+import android.content.SharedPreferences;
+import android.content.Context;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -226,13 +228,26 @@ final class PortMenu extends FrameLayout {
             delete.setOnClickListener(v -> confirm());
             rows.addView(delete);
         }
-        TextView mods = label(activity.text("Моды — скоро", "Mods — Coming soon"), 15);
-        mods.setBackground(box(0x22FFFFFF));
-        mods.setAlpha(.4f);
-        LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        place.topMargin = px(14);
-        rows.addView(mods, place);
+        mods(rows);
+    }
+
+    /** The mods found, each with its switch. */
+    private void mods(LinearLayout rows) {
+        rows.addView(label(activity.text("Моды (после перезапуска)",
+                "Mods (requires restart)"), 16));
+        SharedPreferences prefs = activity.getPreferences(Context.MODE_PRIVATE);
+        List<File> found = Mods.list(new File(Environment.getExternalStorageDirectory(),
+                "AstroMobile"));
+        if (found.isEmpty()) {
+            rows.addView(label(activity.text(
+                    "Модов нет. Каждый мод кладите в свою папку: AstroMobile/mods/Название/data/...",
+                    "No mods. Put each in its own folder: AstroMobile/mods/Name/data/..."), 14));
+        }
+        for (File mod : found) {
+            String key = "mod:" + mod.getName();
+            row(rows, mod.getName(), onOff(prefs.getBoolean(key, true)),
+                    () -> prefs.edit().putBoolean(key, !prefs.getBoolean(key, true)).apply());
+        }
     }
 
     private void scan() {

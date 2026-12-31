@@ -263,6 +263,8 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             RuntimeInstaller.install(this, runtime);
             File config = new File(data, "shadPS4/config.json");
             configure(config);
+            SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+            Mods.apply(base, name -> prefs.getBoolean("mod:" + name, true));
             List<String> env = new ArrayList<>();
             env.add("XDG_DATA_HOME=" + data);
             env.add("XDG_CACHE_HOME=" + cache);
