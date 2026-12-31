@@ -88,6 +88,31 @@ static bool TraceDraw() {
     return g_draw_trace_budget.fetch_sub(1) > 0;
 }
 
+void Rasterizer::ComputeWriteBarrier() {
+    // What a dispatch writes (skinned vertices, lighting data, draw arguments) is read by later
+    // work in ways the buffers' own tracking does not see, vertex and index fetch among them.
+    // Without this, Turnip can read it before it is there: an object is black for a frame.
+    // SHADPS4_COMPUTE_BARRIER=0 leaves it out.
+    static const bool enabled = [] {
+        const char* value = std::getenv("SHADPS4_COMPUTE_BARRIER");
+        return value == nullptr || value[0] != '0';
+    }();
+    if (!enabled) {
+        return;
+    }
+    const vk::MemoryBarrier2 barrier{
+        .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+        .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+        .dstAccessMask =
+            vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+    };
+    scheduler.CommandBuffer().pipelineBarrier2(vk::DependencyInfo{
+        .memoryBarrierCount = 1,
+        .pMemoryBarriers = &barrier,
+    });
+}
+
 void Rasterizer::CpSync() {
     scheduler.EndRendering();
     auto cmdbuf = scheduler.CommandBuffer();
@@ -419,6 +444,15 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
     }
     const auto state = BeginRendering(pipeline);
     if (SkipSecondEye(state)) {
+        // The draw is left out, but not the barriers BindResources gathered for it: the
+        // buffers' tracked state says they were made, so no later draw would make them again.
+        if (!buffer_barriers.empty()) {
+            scheduler.EndRendering();
+            scheduler.CommandBuffer().pipelineBarrier2(vk::DependencyInfo{
+                .bufferMemoryBarrierCount = static_cast<u32>(buffer_barriers.size()),
+                .pBufferMemoryBarriers = buffer_barriers.data(),
+            });
+        }
         ResetBindings();
         RetireIsolatedReadConstSnapshots();
         return;
@@ -834,6 +868,7 @@ void Rasterizer::DispatchDirect() {
     if (timed) {
         gpu_profile->After();
     }
+    ComputeWriteBarrier();
 
     ResetBindings();
 }
@@ -869,6 +904,7 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
     if (timed) {
         gpu_profile->After();
     }
+    ComputeWriteBarrier();
 
     ResetBindings();
 }

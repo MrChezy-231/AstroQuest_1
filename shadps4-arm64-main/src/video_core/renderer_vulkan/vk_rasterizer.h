@@ -153,6 +153,7 @@ private:
         u32 frames{};
     } stereo_timing;
     bool SkipSecondEye(const RenderState& state);
+    void ComputeWriteBarrier();
     /// Notes a draw of the title's final pass (KnownTitle::IsSceneEnlargement) reading `scene`:
     /// whether its shader reads that with FSR 1 (TitleUpscale).
     void NoteFinalPass(const VideoCore::Image& scene);

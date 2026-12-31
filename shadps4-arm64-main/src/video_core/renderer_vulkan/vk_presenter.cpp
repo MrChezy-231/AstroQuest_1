@@ -1108,7 +1108,13 @@ HmdFrames Presenter::PrepareHmdFrame(std::span<const AmdGpu::Image, 2> eye_textu
     // the cache already holds their contents.
     std::array<VideoCore::TextureCache::ImageDesc, 2> descs;
     std::array<VideoCore::ImageId, 2> image_ids;
-    for (u32 eye = 0; eye < 2; ++eye) {
+    // A flat screen (the phone) shows the left eye only: with SHADPS4_FLAT_SCREEN=1 the right
+    // eye's picture is not looked up, transitioned or copied. The flip completes as before.
+    static const u32 eye_count = [] {
+        const char* value = std::getenv("SHADPS4_FLAT_SCREEN");
+        return value != nullptr && value[0] == '1' ? 1u : 2u;
+    }();
+    for (u32 eye = 0; eye < eye_count; ++eye) {
         descs[eye] = VideoCore::TextureCache::ImageDesc{eye_textures[eye], Shader::ImageResource{}};
         image_ids[eye] = texture_cache.FindImage(descs[eye]);
         texture_cache.UpdateImage(image_ids[eye]);
@@ -1179,7 +1185,7 @@ HmdFrames Presenter::PrepareHmdFrame(std::span<const AmdGpu::Image, 2> eye_textu
     }
     static u32 logged_frames = 0;
     if (logged_frames < 3 || (logged_frames % 600) == 0) {
-        for (u32 eye = 0; eye < 2; ++eye) {
+        for (u32 eye = 0; eye < eye_count; ++eye) {
             const auto& image = texture_cache.GetImage(image_ids[eye]);
             LOG_INFO(Render_Vulkan,
                      "HMD frame {} eye {}: image {} at {:#x}, {}x{}, format {}, samples {}, "
@@ -1284,12 +1290,12 @@ HmdFrames Presenter::PrepareHmdFrame(std::span<const AmdGpu::Image, 2> eye_textu
         return target == nullptr ||
                (target->width == eye_width * 2 && target->height == eye_height);
     };
-    const auto& right_info = texture_cache.GetImage(image_ids[1]).info;
+    const auto& right_info = texture_cache.GetImage(image_ids[eye_count - 1]).info;
     bool encoded_in = pp_settings.gamma == 1.0f && pp_settings.hdr == 0 && !spectator &&
                       pixel_for_pixel(frame) && pixel_for_pixel(local) &&
                       right_info.size.width == eye_width && right_info.size.height == eye_height &&
                       !FrameStats::AbOff("ppcopy");
-    for (u32 eye = 0; eye < 2 && encoded_in; ++eye) {
+    for (u32 eye = 0; eye < eye_count && encoded_in; ++eye) {
         const vk::Format sibling = encoded_sibling(descs[eye].view_info.format);
         encoded_in = sibling != vk::Format::eUndefined &&
                      texture_cache.GetImage(image_ids[eye]).backing->image.AllowsViewFormat(
@@ -1305,7 +1311,7 @@ HmdFrames Presenter::PrepareHmdFrame(std::span<const AmdGpu::Image, 2> eye_textu
         eye_scan->reserve(2);
     }
     std::array<vk::ImageView, 2> eye_views;
-    for (u32 eye = 0; eye < 2; ++eye) {
+    for (u32 eye = 0; eye < eye_count; ++eye) {
         auto view_info = descs[eye].view_info;
         // Exclude alpha from output frame to avoid blending with UI.
         view_info.mapping.a = vk::ComponentSwizzle::eOne;
@@ -1328,6 +1334,9 @@ HmdFrames Presenter::PrepareHmdFrame(std::span<const AmdGpu::Image, 2> eye_textu
         }
         image.Transit(vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead,
                       {}, cmdbuf);
+    }
+    if (eye_count == 1) {
+        eye_views[1] = eye_views[0]; // for the window's views, which a flat screen has none of
     }
     // Left eye on the left half, right eye on the right half.
     const auto regions_for = [&](const Frame& target) {
@@ -1401,7 +1410,8 @@ HmdFrames Presenter::PrepareHmdFrame(std::span<const AmdGpu::Image, 2> eye_textu
             };
             pp_pass.Render(cmdbuf, regions, *frame, hmd_settings);
         } else {
-            pp_pass.Render(cmdbuf, regions_for(*frame), *frame, hmd_settings,
+            const auto regions = regions_for(*frame);
+            pp_pass.Render(cmdbuf, std::span{regions}.first(eye_count), *frame, hmd_settings,
                            exported ? std::nullopt : std::optional<u32>{frame_id});
         }
         if (exported && eye_scan) {

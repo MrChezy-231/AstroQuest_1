@@ -143,6 +143,12 @@ final class PortMenu extends FrameLayout {
                             : activity.renderScale == 80 ? "80% (656×696)" : "65% (528×568)",
                     () -> activity.renderScale = activity.renderScale == 100 ? 80
                             : activity.renderScale == 80 ? 65 : 100);
+            // The game's TV picture: its frames are taken and dropped, never drawn.
+            row(rows, activity.text("LAN ТВ-экран — недоступно на данном устройстве",
+                    "LAN TV Screen — Unavailable on this device"), "—", () -> {});
+            View tv = rows.getChildAt(rows.getChildCount() - 1);
+            tv.setEnabled(false);
+            tv.setAlpha(0.4f);
         } else if (tab == 1) {
             row(rows, activity.text("Язык", "Language"), activity.text("Русский", "English"),
                     () -> activity.language = "ru".equals(activity.language) ? "en" : "ru");
@@ -150,7 +156,7 @@ final class PortMenu extends FrameLayout {
                     "The game's own language changes after a restart."), 12));
             row(rows, activity.text("Автоповорот камеры за Астро", "Auto-follow Astro"),
                     onOff(activity.autoFollow), () -> activity.autoFollow = !activity.autoFollow);
-            row(rows, activity.text("Гироскоп (поворот камеры и прицел)",
+            row(rows, activity.text("Гироскоп (камера и прицел)",
                     "Gyroscope (Camera & Aim)"),
                     onOff(activity.gyro), () -> activity.gyro = !activity.gyro);
             // Leaning is part of the gyroscope: greyed out, and kept as it was, while that is off.

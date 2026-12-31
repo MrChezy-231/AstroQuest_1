@@ -285,6 +285,8 @@ public class PhoneActivity extends Activity implements SensorEventListener {
             env.add("SHADPS4_TITLE_EYE_PICTURE_WIDTH=" + 960 * renderScale / 100);
             // Experiment: the right eye's scene is not drawn. The phone shows the left eye only.
             env.add("SHADPS4_DBG_SKIP_SECOND_EYE=1");
+            // Nor is its picture prepared or copied for the screen.
+            env.add("SHADPS4_FLAT_SCREEN=1");
             env.add("SHADPS4_FRAME_STATS=1");
             status = text("Запускаю игру...", "Starting the game...");
             File storage = new File(getFilesDir(), "core");
