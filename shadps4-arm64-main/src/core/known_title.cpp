@@ -99,7 +99,23 @@ const Larger& GetLarger() {
         Larger result;
         const char* value = std::getenv("SHADPS4_TITLE_EYE_WIDTH");
         const s32 width = value != nullptr ? std::atoi(value) : 0;
+        // SHADPS4_TITLE_EYE_PICTURE_WIDTH=<pixels>: the pictures handed to the headset alone
+        // (the list's last size) at that width, in their own shape; the scene's sizes stay.
+        const auto narrow_pictures = [](Larger& sizes) {
+            const char* wanted = std::getenv("SHADPS4_TITLE_EYE_PICTURE_WIDTH");
+            const s32 picture = wanted != nullptr ? std::atoi(wanted) : 0;
+            if (picture <= 0) {
+                return;
+            }
+            const auto& console = ConsoleSizes[LastHeadsetLevel];
+            auto& size = sizes.sizes[LastHeadsetLevel];
+            const u32 narrowed = std::clamp(static_cast<u32>(picture), 600u, size[0]) / 8 * 8;
+            size = {narrowed, static_cast<u32>(std::lround(static_cast<double>(narrowed) *
+                                                           console[1] / console[0] / 8.0)) *
+                                  8};
+        };
         if (width <= 0 || width == static_cast<s32>(ConsoleSizes[LastHeadsetLevel][0])) {
+            narrow_pictures(result);
             return result;
         }
         result.factor =
@@ -112,6 +128,7 @@ const Larger& GetLarger() {
                                    to_eighths(ConsoleSizes[level][1])};
         }
         if (result.factor < 1.0) {
+            narrow_pictures(result);
             return result;
         }
         // What they take grows with their pixels, and some room besides.
@@ -1565,7 +1582,7 @@ void OnGameLoaded(VAddr base, u64 size) {
              build->name);
 
     const Larger& larger = GetLarger();
-    if (larger.factor != 1.0) {
+    if (larger.sizes != Builds::ConsoleSizes) {
         // Every place is checked for what the console's build has there before anything is
         // written: a title that turns out to be other than thought is left as it is.
         const auto changes = Builds::SizeChanges(*build, larger);

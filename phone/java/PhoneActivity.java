@@ -62,6 +62,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
     private native void nativePicture(int x, int y, int width, int height);
     private native void nativeRefreshRate(int rate);
     private native int nativePadSpeaker();
+    private native void nativeGyro(boolean on);
     private native void nativeGyroLean(boolean on);
     private native int nativeRumble();
     private native float[] nativeView();
@@ -85,6 +86,7 @@ public class PhoneActivity extends Activity implements SensorEventListener {
     boolean showFps, autoFollow, touchLook, haptics;
     int strength;
     boolean gyroLean;
+    boolean gyro;
     // The scene's size in percent of the console's smallest; taken up at the next start.
     int renderScale;
     private PortMenu menu;
@@ -106,9 +108,11 @@ public class PhoneActivity extends Activity implements SensorEventListener {
         touchLook = prefs.getBoolean("touchLook", false);
         haptics = prefs.getBoolean("haptics", true);
         strength = prefs.getInt("strength", 1);
+        gyro = prefs.getBoolean("gyro", true);
         gyroLean = prefs.getBoolean("gyroLean", true);
         renderScale = prefs.getInt("renderScale", 100);
         nativeRefreshRate(fpsLimit * 2);
+        nativeGyro(gyro);
         nativeGyroLean(gyroLean);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -143,8 +147,10 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                 .putInt("fps", fpsLimit).putBoolean("showFps", showFps)
                 .putBoolean("follow", autoFollow).putBoolean("touchLook", touchLook)
                 .putBoolean("haptics", haptics).putInt("strength", strength)
+                .putBoolean("gyro", gyro)
                 .putBoolean("gyroLean", gyroLean).putInt("renderScale", renderScale).apply();
         nativeRefreshRate(fpsLimit * 2);
+        nativeGyro(gyro);
         nativeGyroLean(gyroLean);
         overlay.settingsChanged();
     }
@@ -272,6 +278,9 @@ public class PhoneActivity extends Activity implements SensorEventListener {
                 // shrinks with it: 656x696 at 80 percent, 528x568 at 65.
                 env.add("SHADPS4_TITLE_EYE_WIDTH=" + 1440 * renderScale / 100);
             }
+            // The eye pictures handed to the headset (1440x1536 on the console): the phone shows
+            // 960x1080 of one, so 960x1024 at 100 percent. The scene's own size stays.
+            env.add("SHADPS4_TITLE_EYE_PICTURE_WIDTH=" + 960 * renderScale / 100);
             // Experiment: the right eye's scene is not drawn. The phone shows the left eye only.
             env.add("SHADPS4_DBG_SKIP_SECOND_EYE=1");
             env.add("SHADPS4_FRAME_STATS=1");

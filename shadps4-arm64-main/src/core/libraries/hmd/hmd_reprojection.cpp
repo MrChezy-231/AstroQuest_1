@@ -11,6 +11,7 @@
 #include "core/libraries/hmd/hmd_error.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/videoout/video_out.h"
+#include "core/libraries/videoout/videoout_error.h"
 #include "core/vr/vr_runtime.h"
 
 namespace Libraries::Hmd {
@@ -267,7 +268,8 @@ s32 PS4_SYSV_ABI sceHmdReprojectionStart(const OrbisHmdReprojectionParam* param,
     }
 
     const s32 result = Libraries::VideoOut::SubmitHmdFrame(video_out_handle, frame);
-    if (result != ORBIS_OK) {
+    // A full queue is told of (now and then) by the video output itself.
+    if (result != ORBIS_OK && result != ORBIS_VIDEO_OUT_ERROR_FLIP_QUEUE_FULL) {
         LOG_ERROR(Lib_Hmd, "Could not queue headset frame: {:#x}", static_cast<u32>(result));
     }
     return ORBIS_OK;

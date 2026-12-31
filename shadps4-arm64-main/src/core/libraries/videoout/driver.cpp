@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <optional>
+#include <thread>
 #include <fmt/ranges.h>
 
 #include "common/assert.h"
@@ -484,14 +485,27 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
 }
 
 bool VideoOutDriver::SubmitHmdFrame(VideoOutPort* port, const HmdFrame& hmd_frame) {
-    {
-        std::unique_lock lock{port->port_mutex};
-        if (port->flip_status.flip_pending_num > 16) {
-            LOG_ERROR(Lib_VideoOut, "Flip queue is full");
+    // With the queue full, the caller is held for about a refresh at 120 Hz for a slot to
+    // come free, so that it does not spin; after that the frame is left out.
+    for (int waited = 0;; ++waited) {
+        {
+            std::unique_lock lock{port->port_mutex};
+            if (port->flip_status.flip_pending_num <= 16) {
+                ++port->flip_status.flip_pending_num;
+                port->flip_status.submit_tsc = Libraries::Kernel::sceKernelReadTsc();
+                break;
+            }
+        }
+        if (waited >= 8) {
+            static std::atomic<u32> dropped{0};
+            if (const u32 count = dropped.fetch_add(1, std::memory_order_relaxed);
+                count % 1000 == 0) {
+                LOG_WARNING(Lib_VideoOut, "Flip queue is full: {} headset frames left out so far",
+                            count + 1);
+            }
             return false;
         }
-        ++port->flip_status.flip_pending_num;
-        port->flip_status.submit_tsc = Libraries::Kernel::sceKernelReadTsc();
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
 
     // The eye textures live in the texture cache, so the frame is composed on the GPU thread.

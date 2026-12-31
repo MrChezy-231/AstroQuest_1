@@ -79,6 +79,8 @@ struct App {
     int picture[4]{};
     std::atomic<float> refresh_rate{120.0f};
     std::atomic<bool> gyro_lean{true};
+    /// Off: the phone's turning is ignored and the head looks straight ahead.
+    std::atomic<bool> gyro{true};
 };
 
 App g_app;
@@ -263,6 +265,7 @@ void Render() {
     float follow_yaw = 0.0f;
     float side = 0.0f;
     int seat_requests = 0;
+    bool gyro_was = g_app.gyro;
     uint32_t shown = 0;
     int last_buffer = -1;
     bool swap = false;
@@ -323,6 +326,16 @@ void Render() {
             g_app.input.recenter = false;
         }
 
+        // With the gyroscope off the sensor's attitude is left out; swipes and the stick still
+        // turn the view. Switching takes "straight ahead" anew.
+        const bool gyro = g_app.gyro;
+        if (!gyro) {
+            input.head = Quat{};
+        }
+        if (gyro != gyro_was) {
+            gyro_was = gyro;
+            have_zero = false;
+        }
         const float ahead[3] = {0.0f, 0.0f, -1.0f};
         float forward[3];
         Rotate(input.head, ahead, forward);
@@ -551,6 +564,10 @@ JNI(void, nativePicture)(JNIEnv*, jobject, jint x, jint y, jint width, jint heig
 
 JNI(void, nativeRefreshRate)(JNIEnv*, jobject, jint rate) {
     g_app.refresh_rate = static_cast<float>(std::clamp<int>(rate, 60, 120));
+}
+
+JNI(void, nativeGyro)(JNIEnv*, jobject, jboolean on) {
+    g_app.gyro = on == JNI_TRUE;
 }
 
 JNI(void, nativeGyroLean)(JNIEnv*, jobject, jboolean on) {

@@ -148,8 +148,19 @@ final class PortMenu extends FrameLayout {
                     "The game's own language changes after a restart."), 12));
             row(rows, activity.text("Автоповорот камеры за Астро", "Auto-follow Astro"),
                     onOff(activity.autoFollow), () -> activity.autoFollow = !activity.autoFollow);
+            row(rows, activity.text("Гироскоп (поворот камеры и прицел)",
+                    "Gyroscope (Camera & Aim)"),
+                    onOff(activity.gyro), () -> activity.gyro = !activity.gyro);
+            // Leaning is part of the gyroscope: greyed out, and kept as it was, while that is off.
             row(rows, activity.text("Наклон камеры гироскопом", "Gyro Lean"),
-                    onOff(activity.gyroLean), () -> activity.gyroLean = !activity.gyroLean);
+                    activity.gyro ? onOff(activity.gyroLean)
+                            : activity.text("Недоступно", "Unavailable"),
+                    () -> { if (activity.gyro) activity.gyroLean = !activity.gyroLean; });
+            if (!activity.gyro) {
+                View lean = rows.getChildAt(rows.getChildCount() - 1);
+                lean.setEnabled(false);
+                lean.setAlpha(0.4f);
+            }
             row(rows, activity.text("Обзор пальцем", "Touch look"), onOff(activity.touchLook),
                     () -> activity.touchLook = !activity.touchLook);
             row(rows, activity.text("Вибрация от звука геймпада", "Controller sound haptics"),
